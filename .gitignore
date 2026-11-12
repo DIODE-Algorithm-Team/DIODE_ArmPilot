@@ -1,0 +1,164 @@
+# ============================================================
+# ROS 2 / colcon 构建产物
+# ============================================================
+build/
+install/
+log/
+
+# colcon 生成的缓存与配置
+.colcon/
+colcon_build/
+*.colcon_log
+
+# 编译数据库 / 符号链接（不同工具链生成）
+compile_commands.json
+compile_commands.json.bak
+
+# ============================================================
+# CMake / C++ 编译产物
+# ============================================================
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+install_manifest.txt
+CTestTestfile.cmake
+Testing/
+*.cmake
+!src/**/*.cmake          # 保留源码中手动维护的 cmake 脚本
+*.o
+*.obj
+*.lo
+*.la
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.bin
+*.elf
+*.map
+*.sym
+*.dSYM/
+*.gcda
+*.gcno
+*.gcov
+
+# ============================================================
+# Python
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so              # 已在上方列出，此处保留以防顺序调整
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.venv/
+venv/
+env/
+ENV/
+pip-wheel-metadata/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+nosetests.xml
+coverage.xml
+
+# ============================================================
+# ROS 2 运行/调试产物
+# ============================================================
+*.log
+rosbag2_*/
+*.db3
+*.mcap
+*.sqlite3
+.ros/
+ros_ws/
+*.bag
+
+# launch 测试临时文件
+*.launch.py.tmp
+
+# ============================================================
+# IDE / 编辑器
+# ============================================================
+.vscode/
+.idea/
+*.iml
+*.code-workspace
+*.swp
+*.swo
+*.swn
+*~
+.\#*
+\#*\#
+.project
+.cproject
+.settings/
+.factorypath
+.classpath
+
+# clangd / ccls / clang-format 缓存
+.clangd/
+.ccls-cache/
+.clang-tidy
+.cache/
+
+# ============================================================
+# 系统文件
+# ============================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ============================================================
+# 日志 / 临时文件
+# ============================================================
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.pid
+*.seed
+*.pid.lock
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ============================================================
+# 其它工具
+# ============================================================
+# Rust（若包中含 Rust 节点）
+target/
+
+# Node.js（若使用 web 工具）
+node_modules/
+
+# Doxygen
+docs/html/
+docs/latex/
+Doxyfile.bak
