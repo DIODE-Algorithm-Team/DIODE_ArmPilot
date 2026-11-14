@@ -1,0 +1,23 @@
+moveit_setup_assistant_config:
+  urdf:
+    package: robot_description
+    relative_path: dual_arm_description/dual_arm_view.urdf
+  srdf:
+    relative_path: config/dual_arm_native_assembly.srdf
+  package_settings:
+    author_name: hgj
+    author_email: 251310118.mail.dhu.edu.cn
+    generated_timestamp: 1794660335
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
+  modified_urdf:
+    xacros:
+      - control_xacro
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
