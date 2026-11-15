@@ -10,10 +10,10 @@
     <!--CHAINS: When a chain is specified, all the links along the chain (including endpoints) are included in the group. Additionally, all the joints that are parents to included links are also included. This means that joints along the chain and the parent joint of the base link are included in the group-->
     <!--SUBGROUPS: Groups can also be formed by referencing to already defined group names-->
     <group name="arm0">
-        <chain base_link="A1_J1" tip_link="A1_J7"/>
+        <chain base_link="J0" tip_link="A1_J7"/>
     </group>
     <group name="arm1">
-        <chain base_link="A2_J1" tip_link="A2_J7"/>
+        <chain base_link="J0" tip_link="A2_J7"/>
     </group>
     <group name="gripper0">
         <joint name="A1_gripper_follow_joint"/>
@@ -30,6 +30,7 @@
         <joint name="A2_gripper_joint" value="0"/>
     </group_state>
     <group_state name="init1" group="arm1">
+        <joint name="A2_J1" value="0"/>
         <joint name="A2_J2" value="0"/>
         <joint name="A2_J3" value="0"/>
         <joint name="A2_J4" value="0"/>
@@ -41,6 +42,7 @@
         <joint name="A1_gripper_joint" value="0"/>
     </group_state>
     <group_state name="init0" group="arm0">
+        <joint name="A1_J1" value="0"/>
         <joint name="A1_J2" value="0"/>
         <joint name="A1_J3" value="0"/>
         <joint name="A1_J4" value="0"/>

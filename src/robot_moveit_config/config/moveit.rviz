@@ -25,6 +25,7 @@ Visualization Manager:
         Scene Alpha: 1
       Scene Robot:
         Robot Alpha: 0.5
+      MoveIt_Use_Constraint_Aware_IK: true
       Value: true
   Global Options:
     Fixed Frame: base_link

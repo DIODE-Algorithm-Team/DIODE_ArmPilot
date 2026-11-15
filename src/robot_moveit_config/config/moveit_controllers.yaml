@@ -12,6 +12,7 @@ moveit_simple_controller_manager:
   arm0_controller:
     type: FollowJointTrajectory
     joints:
+      - A1_J1
       - A1_J2
       - A1_J3
       - A1_J4
@@ -23,6 +24,7 @@ moveit_simple_controller_manager:
   arm1_controller:
     type: FollowJointTrajectory
     joints:
+      - A2_J1
       - A2_J2
       - A2_J3
       - A2_J4

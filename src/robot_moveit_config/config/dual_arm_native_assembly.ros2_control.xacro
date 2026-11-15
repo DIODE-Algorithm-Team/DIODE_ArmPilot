@@ -8,6 +8,12 @@
                 <!-- By default, set up controllers for simulation. This won't work on real hardware -->
                 <plugin>mock_components/GenericSystem</plugin>
             </hardware>
+            <joint name="A1_J1">
+                <command_interface name="position"/>
+                <state_interface name="position">
+                  <param name="initial_value">${initial_positions['A1_J1']}</param>
+                </state_interface>
+            </joint>
             <joint name="A1_J2">
                 <command_interface name="position"/>
                 <state_interface name="position">
@@ -42,6 +48,12 @@
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J7']}</param>
+                </state_interface>
+            </joint>
+            <joint name="A2_J1">
+                <command_interface name="position"/>
+                <state_interface name="position">
+                  <param name="initial_value">${initial_positions['A2_J1']}</param>
                 </state_interface>
             </joint>
             <joint name="A2_J2">

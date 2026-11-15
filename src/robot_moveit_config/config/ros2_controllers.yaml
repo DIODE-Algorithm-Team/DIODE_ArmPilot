@@ -25,6 +25,7 @@ controller_manager:
 arm0_controller:
   ros__parameters:
     joints:
+      - A1_J1
       - A1_J2
       - A1_J3
       - A1_J4
@@ -39,6 +40,7 @@ arm0_controller:
 arm1_controller:
   ros__parameters:
     joints:
+      - A2_J1
       - A2_J2
       - A2_J3
       - A2_J4
