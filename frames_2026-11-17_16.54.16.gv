@@ -1,0 +1,29 @@
+digraph G {
+"J0" -> "A1_J1"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J1" -> "A1_J2"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J2" -> "A1_J3"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J3" -> "A1_J4"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J4" -> "A1_J5"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J5" -> "A1_J6"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J5" -> "A1_J6_drive_pulley"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J6" -> "A1_J7"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J7" -> "A1_gripper_finger_2"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J7" -> "A1_gripper_finger_1"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A1_J7" -> "A1_gripper_pinion"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"J0" -> "A2_J1"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J1" -> "A2_J2"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J2" -> "A2_J3"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J3" -> "A2_J4"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J4" -> "A2_J5"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J5" -> "A2_J6"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J5" -> "A2_J6_drive_pulley"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J6" -> "A2_J7"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J7" -> "A2_gripper_finger_2"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J7" -> "A2_gripper_finger_1"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"A2_J7" -> "A2_gripper_pinion"[label=" Broadcaster: default_authority\nAverage rate: 14.487\nBuffer length: 4.97\nMost recent transform: 1794905656.794522\nOldest transform: 1794905651.82445\n"];
+"base_link" -> "base"[label=" Broadcaster: default_authority\nAverage rate: 10000.0\nBuffer length: 0.0\nMost recent transform: 0.0\nOldest transform: 0.0\n"];
+edge [style=invis];
+ subgraph cluster_legend { style=bold; color=black; label ="view_frames Result";
+"Recorded at time: 1794905656.8234725"[ shape=plaintext ] ;
+}->"base_link";
+}
