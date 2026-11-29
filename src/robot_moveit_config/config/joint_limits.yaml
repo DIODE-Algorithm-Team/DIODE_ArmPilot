@@ -45,12 +45,12 @@ joint_limits:
     max_acceleration: 1.0
   A1_gripper_follow_joint:
     has_velocity_limits: true
-    max_velocity: 0.02
+    max_velocity: 0.1
     has_acceleration_limits: true
     max_acceleration: 1.0
   A1_gripper_joint:
     has_velocity_limits: true
-    max_velocity: 0.02
+    max_velocity: 0.1
     has_acceleration_limits: true
     max_acceleration: 1.0
   A1_gripper_pinion_joint:
@@ -95,12 +95,12 @@ joint_limits:
     max_acceleration: 1.0
   A2_gripper_follow_joint:
     has_velocity_limits: true
-    max_velocity: 0.02
+    max_velocity: 0.1
     has_acceleration_limits: true
     max_acceleration: 1.0
   A2_gripper_joint:
     has_velocity_limits: true
-    max_velocity: 0.02
+    max_velocity: 0.1
     has_acceleration_limits: true
     max_acceleration: 1.0
   A2_gripper_pinion_joint:
