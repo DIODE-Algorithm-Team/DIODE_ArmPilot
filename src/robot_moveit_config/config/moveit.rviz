@@ -25,6 +25,8 @@ Visualization Manager:
         Scene Alpha: 1
       Scene Robot:
         Robot Alpha: 0.5
+      Velocity_Scaling_Factor: 1.0
+      Acceleration_Scaling_Factor: 1.0
       MoveIt_Use_Constraint_Aware_IK: true
       Value: true
   Global Options:

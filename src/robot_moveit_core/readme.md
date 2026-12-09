@@ -89,4 +89,5 @@ ros2 topic pub --once /arm0/targetpose geometry_msgs/msg/Pose \
 - 规划还要求路径无碰撞：目标点 IK 可达但被机身挡住时仍可能失败（比如 (0,0,1.42) 附近，avoid_collisions=false 有解、true 无解）。
 - 共享躯干轴 J0 现在不在任何规划组里，是固定的；它就是当前臂展的天花板。如果要够更低，只能改机器人安装位置/高度，或者把 J0 加入运动规划。
 
-✻ Sautéed for 8m 11s · done 7:17 PM
+使用了更合适的规划器
+连续笛卡尔路径优先＋受限邻近 IK／Pilz PTP 恢复，不再为每个手机小动作直接调用 OMPL 全局规划

@@ -9,12 +9,12 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
 from moveit_configs_utils.launch_utils import DeclareBooleanLaunchArg
 
-# 在独立进程里等 move_group 真正能应答 /get_planning_scene 之后再启动 RViz。
+# 在独立进程里等 move_group 真正能应答 /get_planning_scene 之后再启动 RViz 和执行节点。
 # 直接同时启动时，move_group 还在加载碰撞网格（本机器人约 100s），
 # RViz 的 MotionPlanning 显示初始化会失败，并且交互标记（规划球）之后不会自动补建。
 WAIT_FOR_MOVE_GROUP = r"""
@@ -36,7 +36,7 @@ while rclpy.ok() and not ready:
             ready = True
     if not ready and attempt % 5 == 0:
         node.get_logger().info("waiting for move_group to answer /get_planning_scene ...")
-node.get_logger().info("move_group is ready, starting RViz")
+node.get_logger().info("move_group is ready, starting RViz and hello_moveit")
 rclpy.shutdown()
 """
 
@@ -58,6 +58,13 @@ def generate_launch_description():
         DeclareBooleanLaunchArg("debug", default_value=False, description="By default, we are not in debug mode")
     )
     ld.add_action(DeclareBooleanLaunchArg("use_rviz", default_value=True))
+    ld.add_action(
+        DeclareBooleanLaunchArg(
+            "use_hello_moveit",
+            default_value=True,
+            description="Start the pose-to-plan executor with the simulation",
+        )
+    )
 
     ld.add_action(
         IncludeLaunchDescription(
@@ -92,18 +99,40 @@ def generate_launch_description():
         )
     )
 
-    # RViz 等到 move_group 就绪后再启动
+    # RViz 和 hello_moveit 都等到 move_group 就绪后再启动
     wait_for_move_group = ExecuteProcess(
         cmd=[sys.executable, "-c", WAIT_FOR_MOVE_GROUP],
         name="wait_for_move_group",
         output="screen",
-        condition=IfCondition(LaunchConfiguration("use_rviz")),
+        condition=IfCondition(
+            PythonExpression(
+                [
+                    "'", LaunchConfiguration("use_rviz"), "'.lower() == 'true' or '",
+                    LaunchConfiguration("use_hello_moveit"), "'.lower() == 'true'",
+                ]
+            )
+        ),
     )
     rviz = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(launch_package_path / "launch/moveit_rviz.launch.py")),
         condition=IfCondition(LaunchConfiguration("use_rviz")),
     )
+    hello_moveit = Node(
+        package="robot_moveit_core",
+        executable="hello_moveit",
+        output="screen",
+        parameters=[moveit_config.to_dict()],
+        condition=IfCondition(LaunchConfiguration("use_hello_moveit")),
+    )
+
     ld.add_action(wait_for_move_group)
-    ld.add_action(RegisterEventHandler(OnProcessExit(target_action=wait_for_move_group, on_exit=[rviz])))
+    ld.add_action(
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_move_group,
+                on_exit=[rviz, hello_moveit],
+            )
+        )
+    )
 
     return ld

@@ -9,6 +9,8 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(moveit_ros_planning_interface REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(moveit_msgs REQUIRED)
+find_package(trajectory_msgs REQUIRED)
 
 add_executable(hello_moveit src/hello_moveit.cpp)
 target_include_directories(hello_moveit PUBLIC
@@ -19,6 +21,8 @@ ament_target_dependencies(
   hello_moveit
   "moveit_ros_planning_interface"
   "rclcpp"
+  "moveit_msgs"
+  "trajectory_msgs"
 )
 
 install(TARGETS hello_moveit
@@ -28,6 +32,10 @@ install(DIRECTORY launch
   DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_trajectory_guard test/test_trajectory_guard.cpp)
+  target_include_directories(test_trajectory_guard PRIVATE include)
+  ament_target_dependencies(test_trajectory_guard trajectory_msgs)
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
   # comment the line when a copyright and license is added to all source files

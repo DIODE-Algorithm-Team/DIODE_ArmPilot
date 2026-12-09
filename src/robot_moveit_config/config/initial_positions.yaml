@@ -1,6 +1,7 @@
 # Default initial positions for dual_arm_native_assembly's ros2_control fake system
 
 initial_positions:
+  J0: 0
   A1_J1: 0
   A1_J2: 0
   A1_J3: 0

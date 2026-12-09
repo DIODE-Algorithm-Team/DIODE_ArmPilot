@@ -8,6 +8,13 @@
                 <!-- By default, set up controllers for simulation. This won't work on real hardware -->
                 <plugin>mock_components/GenericSystem</plugin>
             </hardware>
+            <!-- J0 不在任何规划组里，但必须发布它的状态，否则 TF 树会断成两棵 -->
+            <joint name="J0">
+                <command_interface name="position"/>
+                <state_interface name="position">
+                  <param name="initial_value">${initial_positions['J0']}</param>
+                </state_interface>
+            </joint>
             <joint name="A1_J1">
                 <command_interface name="position"/>
                 <state_interface name="position">

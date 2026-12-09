@@ -11,6 +11,9 @@
 
   <depend>moveit_ros_planning_interface</depend>
   <depend>rclcpp</depend>
+  <depend>moveit_msgs</depend>
+  <depend>trajectory_msgs</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <exec_depend>moveit_configs_utils</exec_depend>
   <exec_depend>launch</exec_depend>
