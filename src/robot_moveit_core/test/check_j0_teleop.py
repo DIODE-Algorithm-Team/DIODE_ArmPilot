@@ -3,6 +3,8 @@
 ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_j0_teleop.py
 Never use on real hardware. Checks mock plugin before sending motion.
 """
+import argparse
+import asyncio
 import json
 import math
 import os
@@ -20,11 +22,22 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64
 from std_srvs.srv import SetBool
 from geometry_msgs.msg import Pose
-from moveit_msgs.msg import DisplayTrajectory
 import tf2_ros
+import websockets
+from trajectory_msgs.msg import JointTrajectory
+from visualization_msgs.srv import GetInteractiveMarkers
+
+from check_servo_teleop import prepare_mock_arm
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--with-servo', action='store_true',
+                        help='Prepare a bent mock posture and check actual arm following')
+    parser.add_argument('--require-rviz', action='store_true',
+                        help='Also check the real RViz goal; implies --with-servo')
+    options = parser.parse_args()
+    options.with_servo = options.with_servo or options.require_rviz
     if os.environ.get('ROS_DOMAIN_ID') != '49':
         raise RuntimeError('Requires dedicated ROS_DOMAIN_ID=49 mock demo')
     rclpy.init()
@@ -38,9 +51,12 @@ def main():
     ]
     buffer = tf2_ros.Buffer()
     listener = tf2_ros.TransformListener(buffer, node)
-    previews = []
-    preview_sub = node.create_subscription(
-        DisplayTrajectory, '/display_planned_path', previews.append, 10)
+    paths = []
+    subscriptions.append(node.create_subscription(
+        JointTrajectory, '/arm0_controller/joint_trajectory',
+        lambda msg: paths.append((time.monotonic(), msg)), 100))
+    markers = node.create_client(GetInteractiveMarkers,
+        '/rviz_moveit_motion_planning_display/robot_interaction_interactive_marker_topic/get_interactive_markers')
     mode = node.create_client(SetBool, '/teleop/j0_mode')
     params = node.create_client(GetParameters, '/robot_state_publisher/get_parameters')
     pub = node.create_publisher(Float64, '/j0/target_angle', 1)
@@ -66,6 +82,7 @@ def main():
         raise AssertionError('Timeout: ' + output.decode('utf8', 'replace')[-3500:])
 
     def call(client, request):
+        assert client.wait_for_service(timeout_sec=5)
         future = client.call_async(request)
         wait(future.done)
         return future.result()
@@ -101,14 +118,14 @@ def main():
         request = GetParameters.Request()
         request.names = ['robot_description']
         description = call(params, request).values[0].string_value
-        assert 'mock_components/GenericSystem' in description, 'Not a mock robot!'
+        if 'mock_components/GenericSystem' not in description:
+            raise RuntimeError('Not a mock robot!')
+        assert abs(actual()) < .05, 'Test expects initial J0=0'
+        assert call(mode, SetBool.Request(data=False)).success
+        if options.with_servo:
+            prepare_mock_arm(node, joints, wait, call, pump)
         arm_initial = {k: v for k, v in joints.items() if k.startswith(('A1_J', 'A2_J'))}
         assert len(arm_initial) == 14
-        assert abs(actual()) < .05, 'Test expects initial J0=0'
-        # Recover test mode only (after a previous failed check).
-        request = SetBool.Request()
-        request.data = False
-        assert call(mode, request).success
         # Wrong mode must not execute even a valid J0 target.
         pub.publish(Float64(data=math.radians(1)))
         pump(.5)
@@ -168,13 +185,13 @@ def main():
         # Queue an arm command while paused; the executor must discard it.
         arm_pub = node.create_publisher(Pose, '/arm0/targetpose', 1)
         pump(.3)
-        first = len(logs)
+        path_count = len(paths)
         ignored = Pose()
         ignored.orientation.w = 1.
         arm_pub.publish(ignored)
         pump(.3)
-        assert not any(msg.name == 'hello_moveit_arm0' and 'Target delta' in msg.msg
-                       for msg in logs[first:])
+        assert len(paths) == path_count, 'Arm output escaped J0 mode'
+        assert max(abs(joints[k]-v) for k, v in arm_initial.items()) < 1e-5
         log_key(b'1', 'arm mode resumed from actual pose')
         pump(.4)
         count = len(arm_targets)
@@ -188,21 +205,101 @@ def main():
         phone(0)
         pump(.3)
         assert len(arm_targets) == count
-        first = len(logs)
-        preview_count = len(previews)
+        path_count = len(paths)
         phone(2)
         wait(lambda: len(arm_targets) > count)
-        wait(lambda: any(msg.name == 'hello_moveit_arm0' and msg.msg == 'Execution succeeded.'
-                         for msg in logs[first:]))
-        wait(lambda: len(previews) > preview_count)
-        preview = previews[-1]
-        assert preview.trajectory, 'Arm preview has no trajectory'
-        assert 'A1_J1' in preview.trajectory[0].joint_trajectory.joint_names
-        print('PASS phone arm goal published trajectory to RViz display_planned_path', flush=True)
-        first = len(logs)
-        phone(0)
-        wait(lambda: any(msg.name == 'hello_moveit_arm0' and msg.msg == 'Execution succeeded.'
-                         for msg in logs[first:]))
+        print('PASS phone input reaches arm target after re-sync', flush=True)
+        if options.with_servo:
+            def current_pose():
+                t = buffer.lookup_transform('base_link', 'A1_J7', rclpy.time.Time()).transform
+                pose = Pose()
+                pose.position.x, pose.position.y, pose.position.z = t.translation.x, t.translation.y, t.translation.z
+                pose.orientation = t.rotation
+                return pose
+
+            def error(a, b):
+                qa, qb = a.orientation, b.orientation
+                dot = abs(qa.x*qb.x+qa.y*qb.y+qa.z*qb.z+qa.w*qb.w)
+                return (math.dist([a.position.x, a.position.y, a.position.z],
+                                  [b.position.x, b.position.y, b.position.z]),
+                        2*math.acos(min(1., dot)))
+
+            def check_goal(goal):
+                pe, ae = error(current_pose(), goal)
+                assert pe < .0015 and ae < .015, (pe, ae)
+                if options.require_rviz:
+                    result = call(markers, GetInteractiveMarkers.Request())
+                    marker = next(m for m in result.markers if m.name == 'EE:goal_A1_J7')
+                    pe, ae = error(marker.pose, goal)
+                    assert pe < .0015 and ae < .015, ('RViz goal', pe, ae)
+
+            # Held phone data must refresh an unchanged Servo target.
+            held_start = time.monotonic()
+            while time.monotonic() - held_start < 2.:
+                phone(2)
+                pump(.05)
+            assert len(paths) > path_count+80, len(paths)-path_count
+            assert paths[-1][0] > time.monotonic()-.15, 'Held live pose expired'
+            check_goal(arm_targets[-1])
+            print('PASS HTTPS held-pose heartbeat: actual tool and goal', flush=True)
+            pump(1.2)
+            count, path_count = len(arm_targets), len(paths)
+            stopped = dict(joints)
+            pump(.5)
+            assert len(arm_targets) == count and len(paths) == path_count
+            assert max(abs(joints[k]-v) for k, v in stopped.items()) < 1e-4
+            print('PASS phone silence: target and controller streams stopped', flush=True)
+            for axis in b'123':
+                log_key(b'r', 'synced to actual EE pose')
+                pump(.2)
+                key(bytes([axis]))
+                pump(.1)
+                count, path_count = len(arm_targets), len(paths)
+                before = current_pose()
+                log_key(bytes([27])+b'[C', '[keyboard] '+ 'XYZ'[axis-ord('1')])
+                wait(lambda: len(arm_targets) > count and len(paths) > path_count+20)
+                pump(1.1)
+                goal = arm_targets[-1]
+                coordinate = 'xyz'[axis-ord('1')]
+                assert getattr(goal.position, coordinate) > getattr(before.position, coordinate)+.004
+                check_goal(goal)
+                print('PASS PTY keyboard axis', chr(axis), 'actual tool and goal', flush=True)
+            # Exercise the ARPose WebSocket endpoint, not just the web-page API.
+            log_key(b'r', 'synced to actual EE pose')
+            pump(.3)
+            base = current_pose()
+            q = base.orientation
+            half = math.radians(2)/2
+            target = dict(x=q.x*math.cos(half)+q.y*math.sin(half),
+                          y=q.y*math.cos(half)-q.x*math.sin(half),
+                          z=q.w*math.sin(half)+q.z*math.cos(half),
+                          w=q.w*math.cos(half)-q.z*math.sin(half))
+            payload = json.dumps(dict(position=dict(x=0., y=0., z=0.),
+                                      orientation=target))
+            path_count = len(paths)
+
+            async def websocket_trial():
+                async with websockets.connect('ws://127.0.0.1:18765') as socket:
+                    end = time.monotonic()+2.
+                    while time.monotonic() < end:
+                        await socket.send(payload)
+                        pump(.04)
+                        await asyncio.sleep(.01)
+                    pump(.1)
+                    assert len(paths) > path_count+80
+                    check_goal(arm_targets[-1])
+
+            asyncio.run(websocket_trial())
+            pump(1.2)
+            count, path_count = len(arm_targets), len(paths)
+            stopped = dict(joints)
+            pump(.5)
+            assert len(arm_targets) == count and len(paths) == path_count
+            assert max(abs(joints[k]-v) for k, v in stopped.items()) < 1e-4
+            print('PASS ARPose WebSocket held pose, goal update and disconnect stop', flush=True)
+        else:
+            phone(0)
+            pump(.4)
         # Valid target ignored again after leaving J0 mode.
         pub.publish(Float64(data=math.radians(1)))
         pump(.4)

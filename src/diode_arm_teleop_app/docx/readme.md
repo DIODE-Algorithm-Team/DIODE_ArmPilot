@@ -100,113 +100,54 @@ ros2 run diode_arm_teleop_app ar_teleop_node --ros-args -p teleop_mode:=keyboard
   部分浏览器/系统会禁用网页传感器。
 - “重新对准”会把当前手机姿态作为新的零位；机器人起来、摆好姿态后再点一次。
 
-# 收到了手机姿态，但 RViz 末端没有转动
+# 手机姿态已收到，但实际末端没有跟随
 
-`MoveIt target sent` 仅表示目标已发布，不代表机械臂到达；以终端 1 中的
-`Execution succeeded.` 为执行成功依据。活动范围只是输入限幅，不保证其中每个
-位置与姿态组合都可达；MoveIt 仍会检查 IK、关节限位和碰撞。
+`MoveIt target sent` 只表示目标消息已发出。先确认 RViz MotionPlanning 的橙色目标球
+随手机输入移动，再观察实际 TF 和关节状态；两者分别代表目标状态与机器人状态。
+当前手臂由 MoveIt Servo 连续跟踪，不再等待整段 plan/execute。若目标不动，按 `r`
+同步实际末端并重新对准手机；若 Servo 报碰撞、奇异点或关节限位保护，停止输入，
+待关节状态稳定后再从小步目标开始。目标超出控制器范围时会拒绝，不能据此断言全局不可达。
 
-2026-12-09 的日志中，位置目标推到了 (-0.371, -0.028, 1.422)，位置规划先失败，
-之后手机姿态仍叠加在这个未到达的位置上，连续报 GOAL_STATE_INVALID。
-
-恢复步骤（浏览器模式）：
-1. 停止手机发送（暂时关闭/刷新页面），等待当前规划/执行结束。
-2. 确认终端 1 的 demo.launch.py 仍运行，且 hello_moveit 已打印 Listening for target poses。
-3. 终端 2 按 r，同步到实际末端；若提示 TF 过期/不可用，先恢复终端 1。
-4. 手机重新打开页面并点“开始”，或保持手机静止后点“重新对准”。
-5. 起始全伸展姿态附近先按 1，再点按右方向键 3 次（X +30 mm，向内收一点），
-   等到 Execution succeeded. 后再对准手机，试小角度旋转 5–10°，停稳并等待执行。
-6. 若又报 Planning failed，不要继续累计位置/大角度姿态；停发、等执行结束、按 r，再重新对准。
-
-r 不是急停，不会取消执行器已接受的轨迹。它只重设遥操作节点的目标；因此必须先停发并等待执行结束。
-手机动作由 plan+execute 执行，不是实时伺服；不要期待 RViz 与手机无延迟同步。
+输入停止或手机断开后，桥接会停止续发，Servo 在命令超时后平滑停止。`r` 不会清除已执行的目标，
+也不是急停；出现异常时使用机器人硬件急停和现场安全流程。当前已在 mock 仿真验证，
+实际手机网络和实机响应仍需独立测量。
 
 
-# 遥操作算法更新：连续笛卡尔 + 受限邻近 IK/PTP
+# 手臂连续跟随：MoveIt Servo
 
-之前每个末端目标都做一次 OMPL 全局规划：它追求能到达，不保证关节解分支连续，
-所以小目标也可能让肘部/腕部换姿态。现在 hello_moveit 默认改为：
+当前手臂已从每目标一次 plan/execute 改为 MoveIt Servo：输入只保留最新位姿，
+Servo 以 100 Hz 生成短时域关节轨迹，经执行器检查后送至 ros2_control。
+不会等上一整段规划完成后再处理下一目标；J0 仍使用独立、碰撞检查的单关节规划。
 
-1. 从当前实际关节状态出发，位置每 2 mm 插值，姿态用四元数最短弧 SLERP，每 1° 插值。
-2. 保留碰撞检测，只接受完整路径；不执行“走了一半”的笛卡尔结果。
-3. 严格笛卡尔路径失败时，尝试 6 个当前关节附近的 IK 种子，选关节变化平方和最小的合格解，
-   用 Pilz PTP 生成确定性关节路径。这有助于退出全伸直奇异位形；PTP 不是末端直线运动。
-   KDL 内部仍可能搜索其他解，所以对返回解也强制检查邻近范围，不只依赖种子。
-4. 执行前检查整条路径：关节相邻采样差、相对起点偏移、累计运动量，
-   以及末端中途绕行和最终 FK 误差。超限就不执行；不自动回退 OMPL 大绕行。
-5. IK 从 CachedKDL 切为普通 KDL，避免缓存种子对分支连续性的干扰。
-   这是为连续性做的选择，不保证所有位姿的 IK 成功率都提高。RViz 的全局规划仍然保留。
+- 手机/键盘目标桥接默认最多 5 Hz，Servo 控制器输出为 100 Hz；两者不是同一个频率。
+- 默认不停稳等待，启动时只同步实际末端，不自行发送手臂运动。
+- 初次触发的姿态/位置死区默认 1° / 5 mm。已经开始跟随时，活跃手机输入会维持目标心跳，
+  即使姿态没变；输入停止后不永久续发。
+- 每条 Servo 位姿命令使用接收时间戳，不通过重新盖章使旧输入无限续命；
+  Servo 命令超时为 0.35 s，适配器另行检查输入与关节反馈新鲜度。
+- 保留 Servo 碰撞检查、奇异点减速/停车和关节限位。发送到控制器前还检查轨迹格式、
+  数值、关节范围、相对当前单关节幅度（最多 0.2 rad）及未来轨迹时域（最多 0.25 s）。
+- 目标位置相对实际末端超过 `max_target_translation`（默认 0.30 m）时拒绝；
+  这是 gross-jump 拒绝门限，不是允许一次跨越障碍，也不是旧版 60 mm 分段规划限制。
+- `teleop_velocity_scaling` 默认 0.8，必须在 (0, 1] 内，仍受模型关节限制约束。
+  旧版 `max_target_rotation`、`max_joint_excursion`、`max_joint_travel`、
+  `enable_local_ptp_recovery` 不再控制手臂 Servo。旧启动接口中的
+  `teleop_acceleration_scaling` 也不再控制手臂 Servo；不要按旧版参数解释当前行为。
 
-默认限制（hello_moveit 参数，角度均用 rad）：
-- max_target_translation = 0.06：单个目标相对实际末端最多 60 mm；不是工作空间总范围。
-- max_target_rotation = 0.5236：单个目标最多 30°；大角度请分几次操作。
-- max_joint_step = 0.20：相邻轨迹采样单关节最多约 11.5°。
-- max_joint_excursion = 1.0：整段轨迹单关节相对起点最多约 57.3°。
-- max_joint_travel = 1.2：整段轨迹单关节累计运动最多约 68.8°，避免来回绕行。
-- teleop_velocity_scaling / teleop_acceleration_scaling = 0.8：仅遥操作执行器使用，
-  RViz 面板速度缩放仍为 1.0。这是运动幅度保护之外的速度控制，不是靠降速掩盖大绕行。
-- enable_local_ptp_recovery = true：若只要严格笛卡尔路径，可关闭此恢复分支。
+**起步姿态：** 默认全伸直位形可能触发 hard singularity stop，此时不会靠继续累计键盘/手机目标
+强行脱离。先停止遥操作输入，在 RViz 中通过碰撞检查的 Plan/Execute 到合适的弯曲姿态，
+等执行完毕再按 `r` 同步实际末端、在手机网页重新对准，然后从小位移/小角度开始。
+不要同时用 RViz Execute 和遥操作。测试脚本里的弯曲姿态准备只用于隔离 mock，
+没有为遥操作加入自动摆姿态动作，也没有关闭碰撞/奇异点保护。
 
-失败不等于机械上绝对不可达：局部路径可能被奇异性、碰撞、限位、连续性保护或 IK 搜索限制挡住。
-若邻近 IK 成功而笛卡尔路径失败，说明目标有合法解，但当前直线路径求不出来/不满足限制。
-若 6 次邻近 IK 都失败，只能说这次局部搜索没有找到合格解，不能据此判定全局无解。
-不能在未检查碰撞/限位的情况下，把画面上“看起来可以”当作机械可达的证据。
+失败不等于机械上绝对不可达：Servo 是局部跟随，不会像全局规划器一样绕障碍寻找另一条路。
+若出现碰撞/限位/奇异点提示，停止输入，待关节稳定后重新选择起点与小步目标；
+不能把 RViz 橙色目标变化当作机器人已经到位，也不能把它当作可执行路径的证明。
 
-本轮隔离 mock 仿真：默认全伸直起点 X +30 mm 由受限 PTP 恢复，HTTPS 输入 10° 旋转/返回成功；
-随后三轴各 +5 mm/返回、末端三局部轴各 +5°/返回全部执行成功。
-这些小动作中最大单关节变化约 15.8°；从弯曲姿态回全伸直的 30 mm 动作需要约 47.2°，
-说明末端位移小与关节位移小并非线性关系，尤其靠近奇异位形。
-20 cm 跳跃、60° 瞬时旋转、伸直后继续向外 20 mm 三类测试均被拒绝，实测关节无运动。
-这些是有限仿真案例，不是全工作空间成功率或实机验证。
-
-更新后要重启终端 1（MoveIt/IK 和 hello_moveit），再重启终端 2；命令不变。
-手机仍建议每次 5–10°、键盘每次 5–10 mm，等待完成后继续；目标落后/超限时先停发，
-等轨迹结束，按 r 同步，再在手机上重新对准。
-
-可复现的仿真测试（仅 mock，不要接实机；两个测试终端 ROS_DOMAIN_ID 必须一致）：
-```bash
-# 仿真测试终端 1
-source install/setup.bash
-ROS_DOMAIN_ID=49 ros2 launch robot_moveit_config demo.launch.py use_rviz:=false
-# 仿真测试终端 2
-source install/setup.bash
-ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_cartesian_teleop.py
-# 轨迹保护单元测试（不发送运动）
-colcon test --packages-select robot_moveit_core --ctest-args -R test_trajectory_guard --output-on-failure
-```
-
-
-# 加快手机跟随（2026-12-09）
-
-这次只调整响应节奏和速度，不取消碰撞检测、不放宽关节跳变与运动幅度限制：
-- MoveIt 目标转发：1 Hz → 5 Hz；最多每 0.2 s 更新一次目标。
-- 默认停稳等待：0.4 s → 0 s，手机持续转动时也可更新目标。
-- 姿态死区：约 2.86° → 1°；位置死区仍是 5 mm，减少微小传感器噪声触发。
-- 遥操作速度/加速度缩放：0.5 → 0.8，仍受 joint_limits.yaml 的物理模型上限约束。
-
-隔离 mock 仿真验证：约 2.19 s 内连续输入 0→10°，期间转发 8 个目标，
-约 0.39 s 观察到实际转动，输入结束后约 0.45 s 到达最后已转发目标附近。
-本次最终转动约 9.60°，剩余约 0.40°低于 1°死区，因此不会另发补齐命令；
-这是单次本机 HTTPS/TF 测量，不代表真实手机网络延迟或实机跟踪性能。
-提速后的小步平移/旋转回归：13 个目标执行成功，3 个超幅/不可达测试目标拒绝且无运动。
-
-重启两个终端后自动使用新默认值，手机网页建议刷新并重新对准。终端 1 可以直接调缩放：
-```bash
-ros2 launch robot_moveit_config demo.launch.py teleop_velocity_scaling:=0.8 teleop_acceleration_scaling:=0.8
-```
-只在当前 mock 仿真中需要更快时，可将两者调到 1.0；这不是超过关节限制的倍速，
-实际速度还取决于关节运动量和加减速。实机使用必须依据硬件限制重新验证。
-
-若新节奏太敏感，可恢复桥接旧节奏（运动速度缩放仍由终端 1 参数控制）：
-```bash
-ros2 run diode_arm_teleop_app ar_teleop_node --ros-args -p teleop_mode:=keyboard \
-  -p moveit_target_rate:=1.0 -p moveit_target_settle_time:=0.4 -p moveit_target_min_rotation:=0.05
-```
-
-这仍是分段轨迹 plan/execute，不是高频 Servo。执行时最新目标等待当前轨迹结束，
-不会中途抢占正在执行的轨迹；快速换向仍会有延迟。5 Hz 是目标发布上限，
-不是保证机器人每秒完成 5 个动作。若需要接近手腕速度的连续流式跟踪，下一阶段应接入
-MoveIt Servo/差分 IK 与支持连续命令的控制器，并单独验证奇异点、碰撞和急停行为。
+隔离 mock 已测：三轴各 5 mm、5° 旋转、20 Hz 变化目标下连续约 100 Hz 输出，
+停止输入停车、NaN/大跳跃拒绝、J0 互锁与旧目标不重放。
+实际 PTY 键盘还验证了三轴各 10 mm、HTTPS 和 ARPose WebSocket 保持姿态及断流停车。
+这些是有限仿真案例，不是全工作空间成功率、手机传感器/无线网络延迟或实机验证。
 
 # 底部电机 J0 单独角度遥控
 
@@ -255,16 +196,25 @@ ROS_DOMAIN_ID=49 ros2 launch robot_moveit_config demo.launch.py use_rviz:=false
 # 另一个 source 后的终端
 ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_j0_teleop.py
 ```
+手臂 Servo 与 RViz 目标球检查使用 RViz mock：
+```bash
+ROS_DOMAIN_ID=49 ros2 launch robot_moveit_config demo.launch.py use_rviz:=true
+# 另一个 source 后的终端
+ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_servo_teleop.py --require-rviz
+# 顺序运行：真实 PTY 键盘 + HTTPS + ARPose WebSocket + 实际 RViz 目标
+ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_j0_teleop.py --require-rviz
+```
+不启动 RViz 时，可用 `check_j0_teleop.py --with-servo` 测试完整输入链路而跳过 RViz 断言。
+测试先确认 domain 49 与 mock 插件，再以碰撞检查的 PTP 准备非奇异起点；脚本会发送运动，
+只能在专门的 mock 实例使用，不要与其他遥操作/RViz Execute 同时运行。
 
-本轮验证：真实 PTY 键盘驱动 mock，J0 依次 +1°/+3°/+1°/0°/-2°/0°/+5°/0° 到位，
-14 个手臂关节角度保持不变，末端 TF 随 J0 改变；错误模式、超幅、过大跳跃、NaN 请求拒绝，运动中模式切换返回 busy。
-附带手臂回归的三轴小步平移/旋转通过，但回到完全伸直姿态时本次局部 IK 搜索失败且未运动；
-不将该完整回归记为通过，也未为此放宽保护。
+本轮真实 PTY 键盘和 HTTPS/WebSocket 手机集成回归在隔离 mock 中通过：J0 角度序列、三轴键盘、
+手机保持姿态、断流停车、Servo 连续输出和实际 RViz 交互目标均有对应状态断言。
 
+# 手机手臂目标的 RViz 交互目标
 
-# 手机手臂目标的 RViz 橙色轨迹预览
-
-手臂规划轨迹通过轨迹连续性、运动幅度和末端 FK 校验后、执行前，会发布到 RViz MotionPlanning 的
-`/display_planned_path`，与 J0 规划一样显示橙色计划状态。每个新处理的手机目标会更新该预览；
-被拒绝的目标不会显示为可执行轨迹。此预览是已检查的计划轨迹，不是尚未规划的原始手机目标，
-且实际到位后 TF/RobotModel 显示真实状态。隔离仿真键盘集成测试也检查手机目标产生了该话题消息。
+手臂目标通过 RViz MotionPlanning 的 InteractiveMarker `POSE_UPDATE` 反馈更新橙色交互目标球，
+与用户拖动规划球使用同一反馈通道。该反馈只改变 RViz 的目标状态，不代表机器人已经到位；
+实际关节运动由 MoveIt Servo 和控制器反馈体现。已在隔离 mock 中通过
+`/rviz_moveit_motion_planning_display/robot_interaction_interactive_marker_topic/get_interactive_markers`
+确认 `EE:goal_A1_J7` 的位置随 5 mm 输入改变约 5 mm。该实现不启用 RViz 外部 plan/execute 控制。

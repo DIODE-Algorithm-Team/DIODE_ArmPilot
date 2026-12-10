@@ -381,6 +381,8 @@ class ArTeleopNode(Node):
         self._last_gripper = 0.0
         self._last_moveit_cmd = None
         self._last_moveit_time = 0.0
+        self._target_live_until = 0.0
+        self._servo_target_active = False
         self._cmd_change_time = 0.0   # 目标最近一次发生明显变化的时间
         self._tf_warn_time = 0.0
         self._stopping = False
@@ -430,6 +432,8 @@ class ArTeleopNode(Node):
             self._init_keyboard_state()
             # 当前位姿只是键盘起点，不是运动指令。第一次输入变化后才下发。
             self._last_moveit_cmd = dict(self._latest)
+            self._servo_target_active = False
+            self._target_live_until = 0.0
             self._published_seq = self._seq
             self._start_keyboard()
             self.get_logger().info(
@@ -530,6 +534,7 @@ class ArTeleopNode(Node):
         with self._lock:
             if self._j0_paused or self._phone_resume_required:
                 return
+            self._target_live_until = max(self._target_live_until, time.monotonic() + 0.3)
             prev = self._latest
             if self.teleop_mode == 'keyboard':
                 # 手机的位置字段忽略，只用姿态；位置来自键盘
@@ -603,6 +608,10 @@ class ArTeleopNode(Node):
 
     def _moveit_target_due(self, cmd):
         now = time.monotonic()
+        # Heartbeats exist only while real input is live; never replay a disconnected phone.
+        if now > self._target_live_until:
+            self._servo_target_active = False
+            return False
         # 默认连续跟随，不等手机停稳；可通过参数恢复停稳等待。
         # 下发限频，执行器 QoS(1) 只保留最新待处理目标。
         if now - self._cmd_change_time < self.moveit_settle_time:
@@ -610,7 +619,7 @@ class ArTeleopNode(Node):
         if now - self._last_moveit_time < 1.0 / self.moveit_rate:
             return False
         last = self._last_moveit_cmd
-        if last is not None and not self._cmd_changed(last, cmd):
+        if last is not None and not self._cmd_changed(last, cmd) and not self._servo_target_active:
             return False
         if self.moveit_pub.get_subscription_count() == 0:
             self.get_logger().warn(
@@ -618,6 +627,7 @@ class ArTeleopNode(Node):
                 'wait for hello_moveit; target not sent',
                 throttle_duration_sec=5.0)
             return False
+        self._servo_target_active = True
         self._last_moveit_cmd = cmd
         self._last_moveit_time = now
         return True
@@ -787,6 +797,7 @@ class ArTeleopNode(Node):
                         self._latest, x=new[0], y=new[1], z=new[2])
                 self._seq += 1
                 self._cmd_change_time = time.monotonic()
+                self._target_live_until = time.monotonic() + 1.0
             pos = list(self._kb_pos)
         if clamped:
             self.get_logger().info(
@@ -817,6 +828,8 @@ class ArTeleopNode(Node):
                 x=t.x, y=t.y, z=t.z, qx=q.x, qy=q.y, qz=q.z, qw=q.w,
                 gripper=self._last_gripper)
             self._last_moveit_cmd = dict(self._latest)
+            self._servo_target_active = False
+            self._target_live_until = 0.0
             self._cmd_change_time = time.monotonic()
             self._web_ref = None
             # Internal sync while paused must not release old phone input.
@@ -1057,6 +1070,7 @@ class ArTeleopNode(Node):
                 _quat_mul(self.web_map, dq), _quat_inv(self.web_map))
             target = _quat_mul(self._web_ref, mapped)
 
+            self._target_live_until = max(self._target_live_until, time.monotonic() + 0.3)
             prev = self._latest
             if prev is None:
                 cmd = dict(

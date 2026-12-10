@@ -13,6 +13,9 @@ find_package(moveit_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(moveit_servo REQUIRED)
 
 add_executable(hello_moveit src/hello_moveit.cpp)
 target_include_directories(hello_moveit PUBLIC
@@ -27,7 +30,11 @@ ament_target_dependencies(
   "trajectory_msgs"
   "std_msgs"
   "std_srvs"
+  "visualization_msgs"
+  "sensor_msgs"
+  "moveit_servo"
 )
+target_link_libraries(hello_moveit moveit_servo::moveit_servo_lib_ros)
 
 install(TARGETS hello_moveit
   DESTINATION lib/${PROJECT_NAME})
