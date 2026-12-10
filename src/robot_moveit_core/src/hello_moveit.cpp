@@ -19,6 +19,7 @@
 #include <geometry_msgs/msg/pose.hpp>
 #include <moveit/move_group_interface/move_group_interface.hpp>
 #include <moveit/robot_state/conversions.hpp>
+#include <moveit_msgs/msg/display_trajectory.hpp>
 #include <moveit_msgs/srv/get_cartesian_path.hpp>
 #include <moveit_msgs/srv/get_position_ik.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -87,6 +88,8 @@ public:
         std::lock_guard<std::mutex> lock(pending_mutex_);
         pending_ = std::make_pair(msg, epoch);
       });
+    trajectory_preview_pub_ = node_->create_publisher<moveit_msgs::msg::DisplayTrajectory>(
+      "display_planned_path", rclcpp::QoS(10));
     target_timer_ = node_->create_wall_timer(std::chrono::milliseconds(20), [this]() {
       std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
       if (!motion.owns_lock()) {return;}
@@ -259,7 +262,14 @@ private:
         return false;
       }
     }
-    RCLCPP_INFO(logger_, "%s path accepted; executing...", method);
+    // Match MoveIt's RViz MotionPlanning trajectory topic. Publish only after
+    // trajectory and FK guards accept this exact path, immediately before execution.
+    moveit_msgs::msg::DisplayTrajectory preview;
+    preview.model_id = move_group_interface_.getRobotModel()->getName();
+    moveit::core::robotStateToRobotStateMsg(*state, preview.trajectory_start);
+    preview.trajectory.push_back(solution);
+    trajectory_preview_pub_->publish(preview);
+    RCLCPP_INFO(logger_, "%s path accepted; orange RViz preview published; executing...", method);
     const auto result = move_group_interface_.execute(solution);
     if (!result) {
       RCLCPP_ERROR(logger_, "Execution failed (code=%d)", result.val);
@@ -367,6 +377,7 @@ private:
   std::mutex pending_mutex_;
   std::optional<std::pair<geometry_msgs::msg::Pose::SharedPtr, std::uint64_t>> pending_;
   rclcpp::TimerBase::SharedPtr target_timer_;
+  rclcpp::Publisher<moveit_msgs::msg::DisplayTrajectory>::SharedPtr trajectory_preview_pub_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Logger logger_;
   MoveGroupInterface move_group_interface_;

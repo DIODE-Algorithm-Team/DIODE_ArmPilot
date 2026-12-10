@@ -20,6 +20,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64
 from std_srvs.srv import SetBool
 from geometry_msgs.msg import Pose
+from moveit_msgs.msg import DisplayTrajectory
 import tf2_ros
 
 
@@ -37,6 +38,9 @@ def main():
     ]
     buffer = tf2_ros.Buffer()
     listener = tf2_ros.TransformListener(buffer, node)
+    previews = []
+    preview_sub = node.create_subscription(
+        DisplayTrajectory, '/display_planned_path', previews.append, 10)
     mode = node.create_client(SetBool, '/teleop/j0_mode')
     params = node.create_client(GetParameters, '/robot_state_publisher/get_parameters')
     pub = node.create_publisher(Float64, '/j0/target_angle', 1)
@@ -185,10 +189,16 @@ def main():
         pump(.3)
         assert len(arm_targets) == count
         first = len(logs)
+        preview_count = len(previews)
         phone(2)
         wait(lambda: len(arm_targets) > count)
         wait(lambda: any(msg.name == 'hello_moveit_arm0' and msg.msg == 'Execution succeeded.'
                          for msg in logs[first:]))
+        wait(lambda: len(previews) > preview_count)
+        preview = previews[-1]
+        assert preview.trajectory, 'Arm preview has no trajectory'
+        assert 'A1_J1' in preview.trajectory[0].joint_trajectory.joint_names
+        print('PASS phone arm goal published trajectory to RViz display_planned_path', flush=True)
         first = len(logs)
         phone(0)
         wait(lambda: any(msg.name == 'hello_moveit_arm0' and msg.msg == 'Execution succeeded.'
