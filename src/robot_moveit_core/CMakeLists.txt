@@ -11,6 +11,8 @@ find_package(moveit_ros_planning_interface REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(moveit_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 
 add_executable(hello_moveit src/hello_moveit.cpp)
 target_include_directories(hello_moveit PUBLIC
@@ -23,6 +25,8 @@ ament_target_dependencies(
   "rclcpp"
   "moveit_msgs"
   "trajectory_msgs"
+  "std_msgs"
+  "std_srvs"
 )
 
 install(TARGETS hello_moveit

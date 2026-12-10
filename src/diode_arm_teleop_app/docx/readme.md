@@ -8,7 +8,8 @@
 连接手机
 1. 查电脑 IP（手机和电脑必须同一 Wi-Fi，192开头的是本机虚拟地址）：
 hostname -I
-
+10.201.196.20
+https://10.201.196.20:8443/
 2. 打开 ARPose → 右上角设置（扳手）：
    - IP Address：电脑的局域网 IP
    - Port：8765
@@ -57,13 +58,14 @@ ros2 run diode_arm_teleop_app ar_teleop_node --ros-args -p teleop_mode:=keyboard
 - 启动时先锁定末端当前位姿，不会因默认单位四元数而自动旋转；第一次按键后才发送 MoveIt 目标。
 - 位置起点优先取 TF 里 A1_J7 的当前位姿；取不到则用 keyboard_start_x/y/z
   （默认 -0.40 / 0.0 / 1.20），所以建议先起机器人再起本节点。
-- 活动范围默认 X[-0.65, 0.00]、Y[-0.35, 0.30]、Z[1.05, 1.75]，
+- 活动范围默认 X[-0.55, 0.00]、Y[-0.35, 0.30]、Z[1.05, 1.75]，
   可以用 keyboard_min_x / keyboard_max_x ... 覆盖。
 - 必须在真实终端里运行（节点会打开 /dev/tty），nohup / 后台 / 服务里键盘无效。
 - 手机端建议选 Mobile Robot 配置（不按 clutch 也持续发姿态）；继续用 OMX 的话，
   要按住 clutch 才能更新姿态，松开后沿用最后一次姿态。
-- 每按一次键，目标位置立即更新；停键 0.4 s 后发送到 /arm0/targetpose，默认至少间隔 1 s。
-  距离死区默认 5 mm，键盘默认步长 10 mm；机械臂仍需等待当前规划/执行结束。
+- 每按一次键，目标位置立即更新；/arm0/targetpose 默认最多 5 Hz（间隔 0.2 s），不再等待停稳。
+  距离死区默认 5 mm、姿态死区默认 1°；键盘默认步长 10 mm，执行器只保留最新待处理目标。
+  目标刷新率不是实际到位频率，机械臂仍需完成当前规划/执行。
 
 
 # 手机端零安装：浏览器姿态页面
@@ -141,7 +143,7 @@ r 不是急停，不会取消执行器已接受的轨迹。它只重设遥操作
 - max_joint_step = 0.20：相邻轨迹采样单关节最多约 11.5°。
 - max_joint_excursion = 1.0：整段轨迹单关节相对起点最多约 57.3°。
 - max_joint_travel = 1.2：整段轨迹单关节累计运动最多约 68.8°，避免来回绕行。
-- teleop_velocity_scaling / teleop_acceleration_scaling = 0.5：仅遥操作执行器使用，
+- teleop_velocity_scaling / teleop_acceleration_scaling = 0.8：仅遥操作执行器使用，
   RViz 面板速度缩放仍为 1.0。这是运动幅度保护之外的速度控制，不是靠降速掩盖大绕行。
 - enable_local_ptp_recovery = true：若只要严格笛卡尔路径，可关闭此恢复分支。
 
@@ -172,3 +174,89 @@ ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_cartesian_teleop.py
 # 轨迹保护单元测试（不发送运动）
 colcon test --packages-select robot_moveit_core --ctest-args -R test_trajectory_guard --output-on-failure
 ```
+
+
+# 加快手机跟随（2026-12-09）
+
+这次只调整响应节奏和速度，不取消碰撞检测、不放宽关节跳变与运动幅度限制：
+- MoveIt 目标转发：1 Hz → 5 Hz；最多每 0.2 s 更新一次目标。
+- 默认停稳等待：0.4 s → 0 s，手机持续转动时也可更新目标。
+- 姿态死区：约 2.86° → 1°；位置死区仍是 5 mm，减少微小传感器噪声触发。
+- 遥操作速度/加速度缩放：0.5 → 0.8，仍受 joint_limits.yaml 的物理模型上限约束。
+
+隔离 mock 仿真验证：约 2.19 s 内连续输入 0→10°，期间转发 8 个目标，
+约 0.39 s 观察到实际转动，输入结束后约 0.45 s 到达最后已转发目标附近。
+本次最终转动约 9.60°，剩余约 0.40°低于 1°死区，因此不会另发补齐命令；
+这是单次本机 HTTPS/TF 测量，不代表真实手机网络延迟或实机跟踪性能。
+提速后的小步平移/旋转回归：13 个目标执行成功，3 个超幅/不可达测试目标拒绝且无运动。
+
+重启两个终端后自动使用新默认值，手机网页建议刷新并重新对准。终端 1 可以直接调缩放：
+```bash
+ros2 launch robot_moveit_config demo.launch.py teleop_velocity_scaling:=0.8 teleop_acceleration_scaling:=0.8
+```
+只在当前 mock 仿真中需要更快时，可将两者调到 1.0；这不是超过关节限制的倍速，
+实际速度还取决于关节运动量和加减速。实机使用必须依据硬件限制重新验证。
+
+若新节奏太敏感，可恢复桥接旧节奏（运动速度缩放仍由终端 1 参数控制）：
+```bash
+ros2 run diode_arm_teleop_app ar_teleop_node --ros-args -p teleop_mode:=keyboard \
+  -p moveit_target_rate:=1.0 -p moveit_target_settle_time:=0.4 -p moveit_target_min_rotation:=0.05
+```
+
+这仍是分段轨迹 plan/execute，不是高频 Servo。执行时最新目标等待当前轨迹结束，
+不会中途抢占正在执行的轨迹；快速换向仍会有延迟。5 Hz 是目标发布上限，
+不是保证机器人每秒完成 5 个动作。若需要接近手腕速度的连续流式跟踪，下一阶段应接入
+MoveIt Servo/差分 IK 与支持连续命令的控制器，并单独验证奇异点、碰撞和急停行为。
+
+# 底部电机 J0 单独角度遥控
+
+使用同一个键盘终端，不需要另开遥控程序；更新后须重启 demo 和遥控节点：
+```bash
+# 终端 1（mock 仿真）
+source install/setup.bash
+ros2 launch robot_moveit_config demo.launch.py
+# 终端 2（真实交互终端）
+source install/setup.bash
+ros2 run diode_arm_teleop_app ar_teleop_node --ros-args -p teleop_mode:=keyboard
+```
+
+- `4`：申请进入 J0 角度模式。看到 `[J0] angle mode` 后才可发角度；进入时不主动运动，目标取实际角度。
+- `→` / `↑`：增加目标角度；`←` / `↓`：减小目标角度。默认每次 1°。
+- `s`：J0 模式的角度步长在 1° / 2° / 5°间循环，与 XYZ 位移步长独立。
+- `p`：显示 J0 实际角度、目标角度、步长、反馈是否新鲜。发出请求不是执行成功，需看实际角度或执行器日志。
+- `0`：请求回到模型零位；不是回零标定，也不是急停。离零超过 10°时不执行，先用方向键分段接近零。
+- `1` / `2` / `3`：申请退出 J0 模式并切回 X / Y / Z。成功后自动同步实际末端位置和姿态；手机输入继续锁定，保持手机静止，在网页点重新对准后才恢复（ARPose App 则重对准/clutch 后再按 `r` 确认恢复）。
+- `r`：仍是同步末端实际位姿，不会退出 J0 模式或取消正在执行的轨迹。
+- `Ctrl-C`：退出遥控终端；不是急停，已经接受的轨迹可能继续执行。
+
+模式互锁：进入/退出需要执行器服务确认，若显示 busy，等待当前运动结束后重按模式键。
+申请切换时立即暂停桥接向手臂发目标；J0 模式下手机姿态不会驱动手臂。
+执行器也拒绝错误模式的目标，切换时丢弃上一模式未执行目标，且串行执行双臂/J0 遥操作轨迹。
+退出后若 TF 同步失败则保持暂停，重新按 1/2/3 重试。该互锁仅覆盖本 hello_moveit 执行器，
+不覆盖 RViz 的 Execute、直接发送控制器 action、或其他程序；不要与这些运动入口同时操作。
+
+J0 是双臂共用的上游关节，转动它会带动两条手臂和两个末端改变空间位姿，
+并不会补偿保持夹爪原地不动；正负方向以模型 J0 轴为准，不预设为左右/顺逆时针。
+为保守起步，遥控限制为模型零位 ±30°，单个目标距离实际角度最多 10°，
+J0 速度/加速度缩放固定为 0.15，独立于手臂的 0.8；这不是硬件允许范围的认证。
+通过独立 MoveIt `j0` 规划组、OMPL 单关节规划与 `j0_controller` 执行；不需要末端 IK，
+只接受单调的起点到目标角度路径，绕行会被拒绝。保留模型碰撞检查、
+关节限位及轨迹连续性校验。只完成 mock 仿真验证前，不应直接用于实机。
+
+ROS 接口（弧度，不是度；仅向已确认的 J0 模式发送）：
+- `/teleop/j0_mode`：`std_srvs/srv/SetBool`，true 进入，false 退出。
+- `/teleop/j0_active`：锁存的 `std_msgs/msg/Bool` 模式状态。
+- `/j0/target_angle`：`std_msgs/msg/Float64`，绝对模型角度。
+- `/joint_states`：实际 J0 位置；控制器 action 为 `/j0_controller/follow_joint_trajectory`。
+
+可复现的集成检查（确认只有 mock；脚本会发送运动）：
+```bash
+ROS_DOMAIN_ID=49 ros2 launch robot_moveit_config demo.launch.py use_rviz:=false
+# 另一个 source 后的终端
+ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_j0_teleop.py
+```
+
+本轮验证：真实 PTY 键盘驱动 mock，J0 依次 +1°/+3°/+1°/0°/-2°/0°/+5°/0° 到位，
+14 个手臂关节角度保持不变，末端 TF 随 J0 改变；错误模式、超幅、过大跳跃、NaN 请求拒绝，运动中模式切换返回 busy。
+附带手臂回归的三轴小步平移/旋转通过，但回到完全伸直姿态时本次局部 IK 搜索失败且未运动；
+不将该完整回归记为通过，也未为此放宽保护。

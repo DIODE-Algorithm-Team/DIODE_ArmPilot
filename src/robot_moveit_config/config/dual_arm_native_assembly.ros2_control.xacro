@@ -8,7 +8,7 @@
                 <!-- By default, set up controllers for simulation. This won't work on real hardware -->
                 <plugin>mock_components/GenericSystem</plugin>
             </hardware>
-            <!-- J0 不在任何规划组里，但必须发布它的状态，否则 TF 树会断成两棵 -->
+            <!-- J0 使用独立规划组和控制器；状态同时用于连接双臂 TF 树 -->
             <joint name="J0">
                 <command_interface name="position"/>
                 <state_interface name="position">

@@ -2,6 +2,7 @@ import sys
 
 from launch import LaunchDescription
 from launch.actions import (
+    DeclareLaunchArgument,
     ExecuteProcess,
     IncludeLaunchDescription,
     RegisterEventHandler,
@@ -11,6 +12,7 @@ from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from moveit_configs_utils import MoveItConfigsBuilder
 from moveit_configs_utils.launch_utils import DeclareBooleanLaunchArg
 
@@ -58,6 +60,9 @@ def generate_launch_description():
         DeclareBooleanLaunchArg("debug", default_value=False, description="By default, we are not in debug mode")
     )
     ld.add_action(DeclareBooleanLaunchArg("use_rviz", default_value=True))
+    for name in ("teleop_velocity_scaling", "teleop_acceleration_scaling"):
+        ld.add_action(DeclareLaunchArgument(
+            name, default_value="0.8", description="Teleop scaling within joint limits, (0, 1]"))
     ld.add_action(
         DeclareBooleanLaunchArg(
             "use_hello_moveit",
@@ -121,7 +126,12 @@ def generate_launch_description():
         package="robot_moveit_core",
         executable="hello_moveit",
         output="screen",
-        parameters=[moveit_config.to_dict()],
+        parameters=[moveit_config.to_dict(), {
+            "teleop_velocity_scaling": ParameterValue(
+                LaunchConfiguration("teleop_velocity_scaling"), value_type=float),
+            "teleop_acceleration_scaling": ParameterValue(
+                LaunchConfiguration("teleop_acceleration_scaling"), value_type=float),
+        }],
         condition=IfCondition(LaunchConfiguration("use_hello_moveit")),
     )
 

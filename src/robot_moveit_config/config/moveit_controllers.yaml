@@ -4,6 +4,7 @@ moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControll
 
 moveit_simple_controller_manager:
   controller_names:
+    - j0_controller
     - arm0_controller
     - arm1_controller
     - gripper0_controller
@@ -32,16 +33,22 @@ moveit_simple_controller_manager:
       - A2_J6
       - A2_J7
     action_ns: follow_joint_trajectory
-    default: true    
+    default: true
   gripper0_controller:
     type: FollowJointTrajectory
     joints:
       - A1_gripper_joint
     action_ns: follow_joint_trajectory
-    default: true      
+    default: true
   gripper1_controller:
     type: FollowJointTrajectory
     joints:
       - A2_gripper_joint
     action_ns: follow_joint_trajectory
-    default: true      
+    default: true
+
+  j0_controller:
+    type: FollowJointTrajectory
+    joints: [J0]
+    action_ns: follow_joint_trajectory
+    default: true

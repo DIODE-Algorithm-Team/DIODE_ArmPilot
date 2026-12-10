@@ -18,7 +18,7 @@ ARPose App (https://github.com/cake-lab/ARPose) 是 WebSocket **客户端**：
 
 可选：把目标位姿再发布一份 geometry_msgs/Pose 到 /arm0/targetpose，
 用于配合 robot_moveit_core 里的 hello_moveit 节点（它收 Pose 后 plan+execute）。
-因为 plan+execute 比手机 30Hz 慢，这一路默认限速 1Hz 并有位移/姿态死区。
+因为 plan+execute 比手机 30Hz 慢，这一路默认限速 5Hz 并有位移/姿态死区，不等待手机停稳。
 
 两种操作模式（参数 teleop_mode）：
   ar       （默认）手机位姿直接作为末端目标位姿；
@@ -56,7 +56,10 @@ import tty
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Pose, PoseStamped
-from std_msgs.msg import Float32
+from std_msgs.msg import Bool, Float32, Float64
+from std_srvs.srv import SetBool
+from sensor_msgs.msg import JointState
+from rclpy.qos import QoSProfile, DurabilityPolicy
 import tf2_ros
 
 # websockets >= 13 用新 API；10.x / 12.x 用旧 API
@@ -294,13 +297,13 @@ class ArTeleopNode(Node):
         moveit_topic = self.declare_parameter(
             'moveit_target_topic', '/arm0/targetpose').value
         self.moveit_rate = max(
-            0.05, float(self.declare_parameter('moveit_target_rate', 1.0).value))
+            0.05, float(self.declare_parameter('moveit_target_rate', 5.0).value))
         self.moveit_settle_time = max(
-            0.0, float(self.declare_parameter('moveit_target_settle_time', 0.4).value))
+            0.0, float(self.declare_parameter('moveit_target_settle_time', 0.0).value))
         self.moveit_min_translation = float(
             self.declare_parameter('moveit_target_min_translation', 0.005).value)
         self.moveit_min_rotation = float(
-            self.declare_parameter('moveit_target_min_rotation', 0.05).value)
+            self.declare_parameter('moveit_target_min_rotation', 0.0174532925199433).value)
 
         # 发布 / 回传频率
         self.publish_rate = max(
@@ -399,6 +402,23 @@ class ArTeleopNode(Node):
         self._kb_saved_tty = None
         self._kb_thread = None
 
+        # J0 独立关节模式。没有新鲜关节反馈/模式服务确认时绝不发送角度。
+        self._j0_paused = False
+        self._phone_resume_required = False
+        self._j0_active = False
+        self._j0_pending = None
+        self._j0_angle = None
+        self._j0_stamp = 0.0
+        self._j0_target = None
+        self._j0_step = 1.0  # degrees
+        self._j0_pub = self.create_publisher(Float64, '/j0/target_angle', 1)
+        self._j0_client = self.create_client(SetBool, '/teleop/j0_mode')
+        self._joint_sub = self.create_subscription(
+            JointState, '/joint_states', self._on_joint_state, 10)
+        self._j0_mode_sub = self.create_subscription(
+            Bool, '/teleop/j0_active', self._on_j0_mode,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+
         # ---------------- Web 页面状态 ----------------
         self._web_ref = None
         self._web_httpd = None
@@ -413,7 +433,7 @@ class ArTeleopNode(Node):
             self._published_seq = self._seq
             self._start_keyboard()
             self.get_logger().info(
-                'Keyboard mode: 1/2/3 = X/Y/Z, ←/→ = -/+, '
+                'Keyboard mode: 1/2/3 = X/Y/Z, 4 = J0 angle, ←/→ = -/+, '
                 's = step, p = status, r = sync current pose, Ctrl-C = quit')
         self.create_timer(1.0 / self.publish_rate, self._publish_latest)
         self.create_timer(1.0 / self.robot_state_rate, self._broadcast_robot_state)
@@ -508,6 +528,8 @@ class ArTeleopNode(Node):
         gripper = max(0.0, min(1.0, gripper))
 
         with self._lock:
+            if self._j0_paused or self._phone_resume_required:
+                return
             prev = self._latest
             if self.teleop_mode == 'keyboard':
                 # 手机的位置字段忽略，只用姿态；位置来自键盘
@@ -553,7 +575,7 @@ class ArTeleopNode(Node):
     def _publish_latest(self):
         with self._lock:
             cmd = self._latest
-            if cmd is None:
+            if cmd is None or self._j0_paused:
                 return
             new_frame = self._seq != self._published_seq
             self._published_seq = self._seq
@@ -581,7 +603,8 @@ class ArTeleopNode(Node):
 
     def _moveit_target_due(self, cmd):
         now = time.monotonic()
-        # 手机停稳一小段时间后再下发，避免 plan+execute 被连续帧淹没
+        # 默认连续跟随，不等手机停稳；可通过参数恢复停稳等待。
+        # 下发限频，执行器 QoS(1) 只保留最新待处理目标。
         if now - self._cmd_change_time < self.moveit_settle_time:
             return False
         if now - self._last_moveit_time < 1.0 / self.moveit_rate:
@@ -683,12 +706,21 @@ class ArTeleopNode(Node):
             kind, value = event
             if kind == 'arrow':
                 sign = 1.0 if value in ('right', 'up') else -1.0
-                self._kb_move(sign * self._kb_step)
+                if self._j0_paused:
+                    self._kb_move_j0(sign * self._j0_step)
+                else:
+                    self._kb_move(sign * self._kb_step)
             elif kind == 'key':
                 if value in ('1', '2', '3'):
-                    self._kb_axis = int(value) - 1
-                    self.get_logger().info(
-                        f'[keyboard] axis -> {self._kb_axes[self._kb_axis]}')
+                    self._kb_select_arm(int(value) - 1)
+                elif value == '4':
+                    self._kb_request_mode(True)
+                elif value == '0' and self._j0_paused:
+                    self._kb_set_j0(0.0)
+                elif value in ('s', 'S') and self._j0_paused:
+                    steps = (1.0, 2.0, 5.0)
+                    self._j0_step = steps[(steps.index(self._j0_step) + 1) % len(steps)]
+                    self.get_logger().info(f'[J0] step -> {self._j0_step:.0f} deg')
                 elif value in ('s', 'S'):
                     if self._kb_step in self._kb_steps:
                         i = self._kb_steps.index(self._kb_step)
@@ -776,7 +808,7 @@ class ArTeleopNode(Node):
                 raise RuntimeError(f'TF is stale ({age:.1f}s)')
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warn(f'Cannot sync current pose: {exc}')
-            return
+            return False
         t, q = tf.transform.translation, tf.transform.rotation
         with self._lock:
             self._kb_pos = [t.x, t.y, t.z]
@@ -787,13 +819,133 @@ class ArTeleopNode(Node):
             self._last_moveit_cmd = dict(self._latest)
             self._cmd_change_time = time.monotonic()
             self._web_ref = None
+            # Internal sync while paused must not release old phone input.
+            if not self._j0_paused:
+                self._phone_resume_required = False
             self._seq += 1
         self.get_logger().info(
             '[keyboard] synced to actual EE pose; '
             'keep phone still and press "重新对准" before rotating it')
         self._kb_print_status()
+        return True
+
+    def _on_joint_state(self, msg):
+        try:
+            angle = float(msg.position[msg.name.index('J0')])
+        except (ValueError, IndexError):
+            return
+        if math.isfinite(angle):
+            with self._lock:
+                self._j0_angle = angle
+                self._j0_stamp = time.monotonic()
+
+    def _on_j0_mode(self, msg):
+        with self._lock:
+            self._j0_active = msg.data
+            if msg.data:
+                self._j0_paused = True
+                self._phone_resume_required = True
+                if self._j0_target is None:
+                    self._j0_target = self._j0_angle
+            # False alone must not resume a stale arm target. Keys 1/2/3
+            # explicitly synchronize current TF before unpausing publication.
+
+    def _kb_select_arm(self, axis):
+        self._kb_axis = axis
+        if self._j0_paused:
+            self._kb_request_mode(False)
+        else:
+            self.get_logger().info(f'[keyboard] axis -> {self._kb_axes[axis]}')
+
+    def _kb_request_mode(self, active):
+        with self._lock:
+            if self._j0_pending is not None:
+                self.get_logger().warn('[J0] mode switch pending; wait')
+                return
+            # Pause immediately, including while a switch is refused as busy.
+            self._j0_paused = True
+            self._phone_resume_required = True
+            if not self._j0_client.service_is_ready():
+                self.get_logger().warn('[J0] mode service unavailable; arm input paused. '
+                                       'Start/restart demo, then retry 4 or 1/2/3')
+                return
+            if active and (self._j0_angle is None or
+                           time.monotonic() - self._j0_stamp > 1.0):
+                self.get_logger().warn('[J0] no fresh joint state; cannot enter angle mode')
+                return
+            request = SetBool.Request()
+            request.data = active
+            future = self._j0_client.call_async(request)
+            self._j0_pending = future
+        future.add_done_callback(lambda result: self._kb_mode_done(result, active))
+
+    def _kb_mode_done(self, future, active):
+        with self._lock:
+            self._j0_pending = None
+        try:
+            response = future.result()
+            if not response.success:
+                self.get_logger().warn(f'[J0] {response.message}; retry the mode key')
+                return
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f'[J0] mode switch failed: {exc}; input stays paused')
+            return
+        with self._lock:
+            self._j0_active = active
+            self._j0_target = self._j0_angle
+        if active:
+            self.get_logger().info('[J0] angle mode: arrows +/- degrees, s step, '
+                                   '0 return zero (within 10 deg), p actual/target, '
+                                   '1/2/3 return to arm; phone arm input PAUSED')
+            self._kb_print_status()
+        elif self._kb_sync_current_pose():
+            with self._lock:
+                self._j0_paused = False
+            self.get_logger().info('[J0] arm mode resumed from actual pose; phone PAUSED until web re-align; '
+                                   'ARPose: re-align/clutch, then press r')
+
+    def _kb_move_j0(self, degrees):
+        with self._lock:
+            target = self._j0_target
+        if target is None:
+            self.get_logger().warn('[J0] press 4 and wait for angle mode confirmation')
+            return
+        self._kb_set_j0(target + math.radians(degrees))
+
+    def _kb_set_j0(self, target):
+        with self._lock:
+            if not self._j0_active or self._j0_pending is not None:
+                self.get_logger().warn('[J0] angle mode not confirmed; press 4 and wait')
+                return
+            if self._j0_angle is None or time.monotonic() - self._j0_stamp > 1.0:
+                self.get_logger().warn('[J0] joint state stale; target not sent')
+                return
+            if not math.isfinite(target) or abs(target) > math.radians(30) + 1e-9:
+                self.get_logger().warn('[J0] target outside +/-30 deg; target not sent')
+                return
+            if abs(target - self._j0_angle) > math.radians(10) + 1e-9:
+                self.get_logger().warn('[J0] target over 10 deg ahead; wait, or press 4 '
+                                       'to reset target to actual angle')
+                return
+            if not self._j0_pub.get_subscription_count():
+                self.get_logger().warn('[J0] no executor subscriber; target not sent')
+                return
+            self._j0_target = target
+            self._j0_pub.publish(Float64(data=target))
+        self.get_logger().info(f'[J0] requested angle {math.degrees(target):+.1f} deg '
+                               '(not a motion-success confirmation)')
 
     def _kb_print_status(self):
+        if self._j0_paused:
+            with self._lock:
+                actual, target = self._j0_angle, self._j0_target
+                fresh = time.monotonic() - self._j0_stamp < 1.0
+            actual_text = 'unknown' if actual is None else f'{math.degrees(actual):+.2f}'
+            target_text = 'unknown' if target is None else f'{math.degrees(target):+.2f}'
+            self.get_logger().info(f'[J0] actual={actual_text} deg, target={target_text} deg, '
+                                   f'step={self._j0_step:.0f} deg, fresh={fresh}, '
+                                   f'active={self._j0_active}; arm input PAUSED')
+            return
         with self._lock:
             cmd = self._latest
             pos = list(self._kb_pos)
@@ -807,8 +959,8 @@ class ArTeleopNode(Node):
 
     def _kb_print_help(self):
         self.get_logger().info(
-            '[keyboard] 1/2/3 选 X/Y/Z, ←/→ 减小/增大, '
-            '↑/↓ 也可加减, s 切步长, p 状态, r 对准实际末端, Ctrl-C 退出')
+            '[keyboard] 1/2/3 选 X/Y/Z, 4 选底部 J0 角度, ←/→ 减小/增大, '
+            '↑/↓ 也可加减, s 切步长, 0 J0回零, p 状态, r 对准实际末端, Ctrl-C 退出')
 
     # ---------------- Web 页面（手机浏览器） ----------------
     @staticmethod
@@ -863,6 +1015,8 @@ class ArTeleopNode(Node):
         if data.get('reset'):
             with self._lock:
                 self._web_ref = None
+                if not self._j0_paused:
+                    self._phone_resume_required = False
             self.get_logger().info('web: orientation reference reset')
             return
         q = data.get('qrel')
@@ -878,6 +1032,8 @@ class ArTeleopNode(Node):
         dq = _quat_norm(dq)
 
         with self._lock:
+            if self._j0_paused or self._phone_resume_required:
+                return
             if self._web_ref is None:
                 try:
                     tf = self.tf_buffer.lookup_transform(

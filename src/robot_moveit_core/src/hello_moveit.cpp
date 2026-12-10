@@ -1,12 +1,16 @@
 // Small-step Cartesian teleoperation. Global obstacle-avoiding planning belongs
 // in RViz, not in the fallback path of a continuous phone input stream.
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <optional>
 #include <chrono>
 #include <cmath>
 #include <functional>
 #include <future>
 #include <limits>
 #include <memory>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,12 +22,24 @@
 #include <moveit_msgs/srv/get_cartesian_path.hpp>
 #include <moveit_msgs/srv/get_position_ik.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/float64.hpp>
+#include <std_srvs/srv/set_bool.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 
 #include "robot_moveit_core/trajectory_guard.hpp"
 
 namespace robot_moveit_core
 {
+// All teleop executors share one motion lock. A mode epoch invalidates queued
+// commands across J0/arm mode changes; receiving targets never blocks on motion.
+struct TeleopGate
+{
+  std::mutex motion;
+  std::atomic<bool> j0_mode{false};
+  std::atomic<std::uint64_t> epoch{0};
+};
+
 class ArmMoveitNode
 {
 public:
@@ -32,11 +48,12 @@ public:
 
   ArmMoveitNode(
     const std::string & node_name, const std::string & planning_group,
-    const std::string & target_topic)
+    const std::string & target_topic, const std::shared_ptr<TeleopGate> & gate)
   : node_(std::make_shared<rclcpp::Node>(
       node_name, rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true))),
     logger_(node_->get_logger()), move_group_interface_(node_, planning_group)
   {
+    gate_ = gate;
     const auto topic = parameter<std::string>("target_pose_topic", target_topic);
     frame_ = parameter<std::string>("target_frame", "base_link");
     if (frame_ != move_group_interface_.getRobotModel()->getModelFrame()) {
@@ -51,22 +68,37 @@ public:
     limits_.max_step = positive("max_joint_step", 0.20);
     limits_.max_excursion = positive("max_joint_excursion", 1.0);
     limits_.max_travel = positive("max_joint_travel", 1.2);
-    velocity_ = positive("teleop_velocity_scaling", 0.5);
-    acceleration_ = positive("teleop_acceleration_scaling", 0.5);
+    velocity_ = positive("teleop_velocity_scaling", 0.8);
+    acceleration_ = positive("teleop_acceleration_scaling", 0.8);
     if (velocity_ > 1.0 || acceleration_ > 1.0) {
       throw std::runtime_error("teleop scaling factors must be in (0, 1]");
     }
-    // The subscription has its own group. State-monitor and service callbacks
-    // remain runnable while this callback waits for planning/execution.
+    // The motion timer has its own group. Target intake, state monitoring and
+    // service callbacks remain runnable during planning/execution.
     callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-    rclcpp::SubscriptionOptions options;
-    options.callback_group = callback_group_;
     cartesian_client_ = node_->create_client<Cartesian>("/compute_cartesian_path");
     ik_client_ = node_->create_client<moveit_msgs::srv::GetPositionIK>("/compute_ik");
     enable_ptp_ = parameter<bool>("enable_local_ptp_recovery", true);
     target_sub_ = node_->create_subscription<geometry_msgs::msg::Pose>(
       topic, rclcpp::QoS(1),
-      std::bind(&ArmMoveitNode::onTargetPose, this, std::placeholders::_1), options);
+      [this](geometry_msgs::msg::Pose::SharedPtr msg) {
+        const auto epoch = gate_->epoch.load();
+        if (gate_->j0_mode.load()) {return;}
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        pending_ = std::make_pair(msg, epoch);
+      });
+    target_timer_ = node_->create_wall_timer(std::chrono::milliseconds(20), [this]() {
+      std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
+      if (!motion.owns_lock()) {return;}
+      std::optional<std::pair<geometry_msgs::msg::Pose::SharedPtr, std::uint64_t>> target;
+      {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        target.swap(pending_);
+      }
+      if (target && !gate_->j0_mode.load() && target->second == gate_->epoch.load()) {
+        onTargetPose(target->first);
+      }
+    }, callback_group_);
     RCLCPP_INFO(logger_, "Listening for target poses on '%s' (planning group: '%s'); "
       "mode=continuous Cartesian + bounded local PTP recovery, collision checks ON, no OMPL fallback", topic.c_str(),
       planning_group.c_str());
@@ -331,6 +363,10 @@ private:
     executeChecked(plan.trajectory, state, target_p, target_q, "Local PTP recovery");
   }
 
+  std::shared_ptr<TeleopGate> gate_;
+  std::mutex pending_mutex_;
+  std::optional<std::pair<geometry_msgs::msg::Pose::SharedPtr, std::uint64_t>> pending_;
+  rclcpp::TimerBase::SharedPtr target_timer_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Logger logger_;
   MoveGroupInterface move_group_interface_;
@@ -344,18 +380,153 @@ private:
   double velocity_, acceleration_;
   MotionLimits limits_;
 };
+// Single-joint planner: no pose IK is needed for this 1-DOF group.
+// Reject non-monotonic paths, and keep full-robot collision checking enabled.
+class J0MoveitNode
+{
+public:
+  explicit J0MoveitNode(const std::shared_ptr<TeleopGate> & gate)
+  : node_(std::make_shared<rclcpp::Node>("hello_moveit_j0",
+      rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true))),
+    move_group_(node_, "j0"), gate_(gate)
+  {
+    mode_pub_ = node_->create_publisher<std_msgs::msg::Bool>(
+      "/teleop/j0_active", rclcpp::QoS(1).transient_local());
+    publishMode();
+    mode_service_ = node_->create_service<std_srvs::srv::SetBool>(
+      "/teleop/j0_mode", [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
+        std_srvs::srv::SetBool::Response::SharedPtr res) {
+        std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
+        if (!motion.owns_lock()) {
+          res->message = "Motion busy; wait for completion and retry mode switch";
+          return;
+        }
+        gate_->j0_mode.store(req->data);
+        ++gate_->epoch;
+        res->success = true;
+        res->message = req->data ? "J0 mode: arm teleop paused" : "Arm mode: re-sync phone reference";
+        publishMode();
+        RCLCPP_INFO(node_->get_logger(), "%s", res->message.c_str());
+      });
+    target_sub_ = node_->create_subscription<std_msgs::msg::Float64>(
+      "/j0/target_angle", rclcpp::QoS(1), [this](std_msgs::msg::Float64::SharedPtr msg) {
+        const auto epoch = gate_->epoch.load();
+        if (!gate_->j0_mode.load()) {return;}
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        pending_ = std::make_pair(msg->data, epoch);
+      });
+    motion_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    timer_ = node_->create_wall_timer(std::chrono::milliseconds(20), [this]() {
+      std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
+      if (!motion.owns_lock()) {return;}
+      std::optional<std::pair<double, std::uint64_t>> target;
+      {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        target.swap(pending_);
+      }
+      if (target && gate_->j0_mode.load() && target->second == gate_->epoch.load()) {
+        execute(target->first);
+      }
+    }, motion_group_);
+    RCLCPP_INFO(node_->get_logger(),
+      "J0 ready: /j0/target_angle in radians; mode service /teleop/j0_mode; "
+      "range +/-30 deg, max command 10 deg, collision-checked 1-DOF joint path at scaling 0.15");
+  }
+
+  rclcpp::Node::SharedPtr get_node() const {return node_;}
+
+private:
+  void publishMode()
+  {
+    std_msgs::msg::Bool msg;
+    msg.data = gate_->j0_mode.load();
+    mode_pub_->publish(msg);
+  }
+
+  void execute(double angle)
+  {
+    const auto logger = node_->get_logger();
+    constexpr double range = M_PI / 6.0;
+    constexpr double max_delta = M_PI / 18.0;
+    if (!std::isfinite(angle) || std::abs(angle) > range + 1e-9) {
+      RCLCPP_WARN(logger, "J0 target rejected: allowed range +/-30 deg; no motion");
+      return;
+    }
+    auto state = move_group_.getCurrentState(1.0);
+    if (!state) {
+      RCLCPP_WARN(logger, "J0 state unavailable; no motion");
+      return;
+    }
+    const double initial = state->getVariablePosition("J0");
+    if (std::abs(angle - initial) > max_delta + 1e-9) {
+      RCLCPP_WARN(logger, "J0 target rejected: more than 10 deg from actual angle; no motion");
+      return;
+    }
+    if (std::abs(angle - initial) < 1e-5) {return;}
+    move_group_.setStartState(*state);
+    move_group_.setPlanningPipelineId("ompl");
+    move_group_.setPlannerId("RRTConnect");
+    move_group_.setPlanningTime(1.0);
+    move_group_.setGoalJointTolerance(1e-6);
+    move_group_.setMaxVelocityScalingFactor(0.15);
+    move_group_.setMaxAccelerationScalingFactor(0.15);
+    if (!move_group_.setJointValueTarget(std::map<std::string, double>{{"J0", angle}})) {
+      RCLCPP_WARN(logger, "J0 target violates joint bounds; no motion");
+      return;
+    }
+    moveit::planning_interface::MoveGroupInterface::Plan plan;
+    if (!move_group_.plan(plan)) {
+      RCLCPP_WARN(logger, "J0 collision/path planning failed; no motion");
+      return;
+    }
+    MotionLimits limits;
+    limits.max_step = 0.10;
+    // With one DOF any detour is unnecessary. A path longer than the raw
+    // start-to-goal difference is rejected, not used to go around a collision.
+    limits.max_excursion = std::abs(angle - initial) + 1e-4;
+    limits.max_travel = std::abs(angle - initial) + 1e-4;
+    const auto & trajectory = plan.trajectory.joint_trajectory;
+    const auto check = checkTrajectory(trajectory, {"J0"}, {initial}, limits);
+    if (!check.ok || std::abs(trajectory.points.back().positions.front() - angle) > 1e-4) {
+      RCLCPP_WARN(logger, "J0 trajectory rejected: %s (step=%.6f, excursion=%.6f, "
+        "travel=%.6f rad, requested delta=%.6f); no motion", check.reason.c_str(),
+        check.step, check.excursion, check.travel, std::abs(angle - initial));
+      return;
+    }
+    const auto result = move_group_.execute(plan.trajectory);
+    if (result) {
+      RCLCPP_INFO(logger, "J0 execution succeeded: %.2f deg", angle * 180.0 / M_PI);
+    } else {
+      RCLCPP_WARN(logger, "J0 execution failed (code=%d)", result.val);
+    }
+  }
+
+  rclcpp::Node::SharedPtr node_;
+  moveit::planning_interface::MoveGroupInterface move_group_;
+  std::shared_ptr<TeleopGate> gate_;
+  std::mutex pending_mutex_;
+  std::optional<std::pair<double, std::uint64_t>> pending_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr mode_pub_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr mode_service_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr target_sub_;
+  rclcpp::CallbackGroup::SharedPtr motion_group_;
+  rclcpp::TimerBase::SharedPtr timer_;
+};
 }  // namespace robot_moveit_core
 
 int main(int argc, char * argv[])
 {
   rclcpp::init(argc, argv);
+  auto gate = std::make_shared<robot_moveit_core::TeleopGate>();
   auto arm0 = std::make_shared<robot_moveit_core::ArmMoveitNode>(
-    "hello_moveit_arm0", "arm0", "arm0/targetpose");
+    "hello_moveit_arm0", "arm0", "arm0/targetpose", gate);
   auto arm1 = std::make_shared<robot_moveit_core::ArmMoveitNode>(
-    "hello_moveit_arm1", "arm1", "arm1/targetpose");
-  rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
+    "hello_moveit_arm1", "arm1", "arm1/targetpose", gate);
+  auto j0 = std::make_shared<robot_moveit_core::J0MoveitNode>(gate);
+  rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 6);
   executor.add_node(arm0->get_node());
   executor.add_node(arm1->get_node());
+  executor.add_node(j0->get_node());
   executor.spin();
   rclcpp::shutdown();
   return 0;

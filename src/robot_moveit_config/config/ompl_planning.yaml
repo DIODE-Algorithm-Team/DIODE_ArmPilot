@@ -1,0 +1,20 @@
+planning_plugins:
+  - ompl_interface/OMPLPlanner
+request_adapters:
+  - default_planning_request_adapters/ResolveConstraintFrames
+  - default_planning_request_adapters/ValidateWorkspaceBounds
+  - default_planning_request_adapters/CheckStartStateBounds
+  - default_planning_request_adapters/CheckStartStateCollision
+response_adapters:
+  - default_planning_response_adapters/AddTimeOptimalParameterization
+  - default_planning_response_adapters/ValidateSolution
+  - default_planning_response_adapters/DisplayMotionPath
+
+# Other groups keep MoveIt's default OMPL settings. J0 is a one-dimensional
+# joint space (no IK); check collisions at <= ~0.18-degree angular intervals.
+# Standard planner_configs are filled in by MoveItConfigsBuilder.
+j0:
+  planner_configs:
+    - RRTConnect
+  enforce_joint_model_state_space: true
+  longest_valid_segment_fraction: 0.0005

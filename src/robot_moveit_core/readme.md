@@ -87,7 +87,7 @@ ros2 topic pub --once /arm0/targetpose geometry_msgs/msg/Pose \
 
 - 上述都是 base_link 坐标系。如果你是从 CAD/桌面坐标系取的点，先转换到 base_link 再发。
 - 规划还要求路径无碰撞：目标点 IK 可达但被机身挡住时仍可能失败（比如 (0,0,1.42) 附近，avoid_collisions=false 有解、true 无解）。
-- 共享躯干轴 J0 现在不在任何规划组里，是固定的；它就是当前臂展的天花板。如果要够更低，只能改机器人安装位置/高度，或者把 J0 加入运动规划。
+- 共享躯干轴 J0 已加入独立 `j0` 规划组，可在键盘遥控按 4 切到角度模式；它仍不参与 arm0/arm1 的末端 IK。J0 运动会同时改变双臂空间位姿，不能与手臂遥控同时执行。操作与限制见 `../diode_arm_teleop_app/docx/readme.md`。
 
 使用了更合适的规划器
 连续笛卡尔路径优先＋受限邻近 IK／Pilz PTP 恢复，不再为每个手机小动作直接调用 OMPL 全局规划

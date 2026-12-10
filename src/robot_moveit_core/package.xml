@@ -13,6 +13,8 @@
   <depend>rclcpp</depend>
   <depend>moveit_msgs</depend>
   <depend>trajectory_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <test_depend>ament_cmake_gtest</test_depend>
 
   <exec_depend>moveit_configs_utils</exec_depend>

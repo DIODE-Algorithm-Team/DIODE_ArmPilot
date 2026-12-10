@@ -72,3 +72,15 @@ TEST(TrajectoryGuard, RejectsInvalidLimits)
   limits.max_excursion = -1;
   EXPECT_FALSE(checkTrajectory(path({0, 0.1}), {"joint"}, {0}, limits).ok);
 }
+
+TEST(TrajectoryGuard, SingleJointRejectsReversalAndOvershoot)
+{
+  MotionLimits limits;
+  limits.max_step = 0.1;
+  limits.max_excursion = 0.05 + 1e-4;
+  limits.max_travel = 0.05 + 1e-4;
+  EXPECT_TRUE(checkTrajectory(path({0, 0.025, 0.05}), {"joint"}, {0}, limits).ok);
+  EXPECT_TRUE(checkTrajectory(path({0, -0.025, -0.05}), {"joint"}, {0}, limits).ok);
+  EXPECT_FALSE(checkTrajectory(path({0, -0.01, 0.05}), {"joint"}, {0}, limits).ok);
+  EXPECT_FALSE(checkTrajectory(path({0, 0.06, 0.05}), {"joint"}, {0}, limits).ok);
+}
