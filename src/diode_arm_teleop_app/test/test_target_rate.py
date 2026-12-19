@@ -11,6 +11,12 @@ def bridge():
     node.moveit_rate = 5.0
     node.moveit_min_translation = 0.005
     node.moveit_min_rotation = math.radians(1)
+    from diode_arm_teleop_app.imu_calibration import ImuCalibration
+    node._imu = ImuCalibration()
+    node._phone_paused = node._phone_resume_required = node._j0_paused = False
+    node._servo_target_active = False
+    node._phone_live_until = 20.0
+    node._keyboard_live_until = 0.
     node._cmd_change_time = 10.0
     node._last_moveit_time = 9.8
     node._last_moveit_cmd = command(0)
@@ -35,12 +41,15 @@ def test_continuous_input_does_not_need_to_settle():
         assert node._moveit_target_due(command(4))
 
 
-def test_unchanged_pose_does_not_keep_sending():
+def test_live_held_pose_heartbeats_but_expired_input_stops():
     node = bridge()
     with patch('diode_arm_teleop_app.ar_teleop_node.time.monotonic', return_value=11.):
         assert not node._moveit_target_due(command(0.5))
         assert node._moveit_target_due(command(2))
     with patch('diode_arm_teleop_app.ar_teleop_node.time.monotonic', return_value=12.):
+        assert node._moveit_target_due(command(2))
+    node._phone_live_until = 12.1
+    with patch('diode_arm_teleop_app.ar_teleop_node.time.monotonic', return_value=12.2):
         assert not node._moveit_target_due(command(2))
 
 

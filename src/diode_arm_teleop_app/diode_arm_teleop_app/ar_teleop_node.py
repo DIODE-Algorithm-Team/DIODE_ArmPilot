@@ -16,9 +16,9 @@ ARPose App (https://github.com/cake-lab/ARPose) 是 WebSocket **客户端**：
   4. 用 TF 读出末端当前位姿，按 App 要求的 "robot_state" JSON 回传给手机
      （App 按下 clutch 时用它锁存当前位姿；不回传会导致第一次按 clutch 时跳变）。
 
-可选：把目标位姿再发布一份 geometry_msgs/Pose 到 /arm0/targetpose，
-用于配合 robot_moveit_core 里的 hello_moveit 节点（它收 Pose 后 plan+execute）。
-因为 plan+execute 比手机 30Hz 慢，这一路默认限速 5Hz 并有位移/姿态死区，不等待手机停稳。
+可选：把目标位姿再发布一份 geometry_msgs/Pose 到 /arm1/targetpose（默认右臂），
+用于配合 robot_moveit_core 里的 hello_moveit 节点（它收 Pose 后由 Servo 连续跟随）。
+这一路默认限速 5Hz 并有位移/姿态死区，不等待手机停稳。
 
 两种操作模式（参数 teleop_mode）：
   ar       （默认）手机位姿直接作为末端目标位姿；
@@ -92,146 +92,25 @@ def _quat_norm(q):
     return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
 
 
-# ---------------- 手机网页（不装 App，只用 deviceorientation） ----------------
-_WEB_PAGE = r"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Arm IMU</title>
-<style>
-  html,body{height:100%;margin:0}
-  body{font-family:system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;background:#111;color:#eee;
-       display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;box-sizing:border-box}
-  h1{margin:0;font-size:22px;font-weight:600}
-  button{font-size:20px;padding:14px 30px;border:0;border-radius:12px;background:#2f6fed;color:#fff}
-  button:disabled{opacity:.35}
-  #reset{background:#3a3a3a}
-  #status{font-size:15px;color:#9fe6a0;text-align:center;min-height:1.4em}
-  #hint{font-size:13px;color:#888;text-align:center;line-height:1.6;max-width:520px}
-</style>
-</head>
-<body>
-  <h1>机械臂姿态遥控</h1>
-  <button id="start">开始</button>
-  <button id="reset" disabled>重新对准</button>
-  <div id="status">未开始</div>
-  <div id="hint">
-    手机姿态控制末端姿态，位置在电脑键盘上用 1/2/3 + ←/→ 调节。<br>
-    保持本页面在前台、屏幕常亮；手机请竖直握持。
-  </div>
-<script>
-const startBtn = document.getElementById('start');
-const resetBtn = document.getElementById('reset');
-const statusEl = document.getElementById('status');
-
-let running = false;
-let q0 = null;
-let lastQ = null;
-let sending = false;
-let lastSent = 0;
-let wakeLock = null;
-
-function qmul(a, b) {
-  const [ax, ay, az, aw] = a;
-  const [bx, by, bz, bw] = b;
-  return [
-    aw * bx + ax * bw + ay * bz - az * by,
-    aw * by - ax * bz + ay * bw + az * bx,
-    aw * bz + ax * by - ay * bx + az * bw,
-    aw * bw - ax * bx - ay * by - az * bz,
-  ];
-}
-function qinv(q) { return [-q[0], -q[1], -q[2], q[3]]; }
-function qnorm(q) {
-  const n = Math.hypot(q[0], q[1], q[2], q[3]);
-  if (n < 1e-9) return [0, 0, 0, 1];
-  return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
-}
-// W3C: R = Rz(alpha) * Rx(beta) * Ry(gamma)
-function deviceQuat(alpha, beta, gamma) {
-  const d = Math.PI / 180;
-  const a = (alpha || 0) * d, b = (beta || 0) * d, g = (gamma || 0) * d;
-  const qz = [0, 0, Math.sin(a / 2), Math.cos(a / 2)];
-  const qx = [Math.sin(b / 2), 0, 0, Math.cos(b / 2)];
-  const qy = [0, Math.sin(g / 2), 0, Math.cos(g / 2)];
-  return qnorm(qmul(qmul(qz, qx), qy));
-}
-function sendJson(obj) {
-  if (sending) return;
-  sending = true;
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 800);
-  fetch('/pose', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(obj),
-    signal: ctl.signal,
-  }).catch(() => {}).finally(() => { clearTimeout(timer); sending = false; });
-}
-function onOrientation(ev) {
-  if (ev.alpha === null && ev.beta === null && ev.gamma === null) return;
-  lastQ = deviceQuat(ev.alpha, ev.beta, ev.gamma);
-  if (!running || !q0) return;
-  const now = performance.now();
-  if (now - lastSent < 30) return;
-  lastSent = now;
-  const qrel = qmul(qinv(q0), lastQ);
-  sendJson({ qrel: { x: qrel[0], y: qrel[1], z: qrel[2], w: qrel[3] } });
-}
-function setStatus(s) { statusEl.textContent = s; }
-async function start() {
-  if (running) return;
-  try {
-    if (typeof DeviceOrientationEvent === 'undefined') {
-      setStatus('浏览器不支持 deviceorientation（需要 HTTPS）');
-      return;
-    }
-    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
-      const p = await DeviceOrientationEvent.requestPermission();
-      if (p !== 'granted') { setStatus('没有获得运动传感器权限'); return; }
-    }
-  } catch (e) {
-    setStatus('权限请求失败：' + e);
-    return;
-  }
-  window.addEventListener('deviceorientation', onOrientation, true);
-  setStatus('等待传感器数据…');
-  setTimeout(() => {
-    if (!lastQ) { setStatus('没有收到姿态数据：确认 HTTPS + 传感器权限'); return; }
-    q0 = lastQ;
-    running = true;
-    startBtn.disabled = true;
-    resetBtn.disabled = false;
-    setStatus('已开始，姿态发送中');
-    sendJson({ reset: true });
-    if (navigator.wakeLock) {
-      navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => {});
-    }
-  }, 1200);
-}
-startBtn.addEventListener('click', start);
-resetBtn.addEventListener('click', () => {
-  if (!running || !lastQ) return;
-  q0 = lastQ;
-  sendJson({ reset: true });
-  setStatus('已重新对准');
-});
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && wakeLock === null && navigator.wakeLock) {
-    navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => {});
-  }
-});
-</script>
-</body>
-</html>
-"""
+# The web UI and pure calibration math live separately from ROS callbacks.
+from .imu_web import WEB_PAGE as _WEB_PAGE
+from .imu_calibration import ImuCalibration, inverse, multiply, quaternion
+from .imu_profiles import CalibrationProfiles
 
 
 class _WebHandler(http.server.BaseHTTPRequestHandler):
     """只服务一个页面 + 一个 POST /pose。"""
     node = None
     protocol_version = 'HTTP/1.1'   # 复用连接，避免 30Hz 下反复 TLS 握手
+
+    def _json(self, code, value):
+        body = json.dumps(value, allow_nan=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         if self.path in ('/', '/index.html'):
@@ -242,28 +121,36 @@ class _WebHandler(http.server.BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(body)
-        elif self.path == '/favicon.ico':
-            self.send_response(204)
-            self.end_headers()
+        elif self.path == '/imu_calibration' and self.node is not None:
+            self._json(200, self.node._imu_status())
         else:
-            self.send_response(404)
-            self.end_headers()
+            self._json(404, dict(error='Not found'))
 
     def do_POST(self):
-        if self.path != '/pose':
-            self.send_response(404)
-            self.end_headers()
+        if self.path not in ('/pose', '/imu_calibration'):
+            self._json(404, dict(error='Not found'))
             return
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            raw = self.rfile.read(length) if length > 0 else b''
-            if self.node is not None:
+            if not 0 < length <= 65536:
+                self._json(400, dict(error='请求大小无效'))
+                self.close_connection = True
+                return
+            raw = self.rfile.read(length)
+            if self.node is None:
+                raise ValueError('遥操作节点尚未就绪')
+            if self.path == '/imu_calibration':
+                result = self.node._handle_imu_calibration(json.loads(raw))
+                self._json(200, result)
+            else:
                 self.node._handle_web_pose(raw)
-            self.send_response(204)
-            self.end_headers()
-        except Exception:  # noqa: BLE001
-            self.send_response(400)
-            self.end_headers()
+                self.send_response(204)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+        except (ValueError, KeyError, TypeError) as exc:
+            self._json(400, dict(error=str(exc)))
+        except Exception:  # Internal details stay in node logs, not the web response.
+            self._json(500, dict(error='节点处理失败，请检查终端日志'))
 
     def log_message(self, *args):  # 不刷屏
         pass
@@ -294,8 +181,17 @@ class ArTeleopNode(Node):
         # 给 hello_moveit 用的 Pose 桥接
         self.publish_moveit_target = bool(
             self.declare_parameter('publish_moveit_target', True).value)
+        self.arm = str(self.declare_parameter('arm', 'arm1').value)
+        if self.arm not in ('arm0', 'arm1'):
+            raise ValueError('arm must be arm0 (left) or arm1 (right)')
+        self.arm_label = '右臂' if self.arm == 'arm1' else '左臂'
+        # Legacy explicit topic selection still infers the matching TF link.
         moveit_topic = self.declare_parameter(
-            'moveit_target_topic', '/arm0/targetpose').value
+            'moveit_target_topic', '/' + self.arm + '/targetpose').value
+        if moveit_topic in ('/arm0/targetpose', '/arm1/targetpose'):
+            self.arm = moveit_topic.split('/')[1]
+            self.arm_label = '右臂' if self.arm == 'arm1' else '左臂'
+        self.moveit_topic = moveit_topic
         self.moveit_rate = max(
             0.05, float(self.declare_parameter('moveit_target_rate', 5.0).value))
         self.moveit_settle_time = max(
@@ -311,7 +207,7 @@ class ArTeleopNode(Node):
         self.robot_state_rate = max(
             1.0, float(self.declare_parameter('robot_state_rate', 20.0).value))
         self.robot_state_link = self.declare_parameter(
-            'robot_state_link', 'A1_J7').value
+            'robot_state_link', 'A2_J7' if self.arm == 'arm1' else 'A1_J7').value
 
         # ---------------- 操作模式 ----------------
         # ar: 手机位姿直接作为目标；keyboard: 手机只给姿态，位置由键盘调
@@ -322,19 +218,20 @@ class ArTeleopNode(Node):
             mode = 'ar'
         self.teleop_mode = mode
 
-        # 键盘模式：初始位置、步长、活动范围（base_link，单位 m）
+        side = 1.0 if self.arm == 'arm1' else -1.0
+        # Mirrored default work boxes; explicit parameters still override them.
         self.kb_start = [
-            float(self.declare_parameter('keyboard_start_x', -0.40).value),
+            float(self.declare_parameter('keyboard_start_x', side * 0.40).value),
             float(self.declare_parameter('keyboard_start_y', 0.0).value),
             float(self.declare_parameter('keyboard_start_z', 1.20).value),
         ]
         self.kb_min = [
-            float(self.declare_parameter('keyboard_min_x', -0.65).value),
+            float(self.declare_parameter('keyboard_min_x', 0.0 if self.arm == 'arm1' else -0.65).value),
             float(self.declare_parameter('keyboard_min_y', -0.35).value),
             float(self.declare_parameter('keyboard_min_z', 1.05).value),
         ]
         self.kb_max = [
-            float(self.declare_parameter('keyboard_max_x', 0.00).value),
+            float(self.declare_parameter('keyboard_max_x', 0.65 if self.arm == 'arm1' else 0.0).value),
             float(self.declare_parameter('keyboard_max_y', 0.30).value),
             float(self.declare_parameter('keyboard_max_z', 1.75).value),
         ]
@@ -374,14 +271,15 @@ class ArTeleopNode(Node):
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         # ---------------- 内部状态 ----------------
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._latest = None          # 最新一帧目标（dict）
         self._seq = 0                # 收到帧的序号
         self._published_seq = -1     # 已发布的序号
         self._last_gripper = 0.0
         self._last_moveit_cmd = None
         self._last_moveit_time = 0.0
-        self._target_live_until = 0.0
+        self._phone_live_until = 0.0
+        self._keyboard_live_until = 0.0
         self._servo_target_active = False
         self._cmd_change_time = 0.0   # 目标最近一次发生明显变化的时间
         self._tf_warn_time = 0.0
@@ -423,6 +321,14 @@ class ArTeleopNode(Node):
 
         # ---------------- Web 页面状态 ----------------
         self._web_ref = None
+        self._imu = ImuCalibration()
+        self._phone_paused = False
+        self._imu_phone_origin = None
+        self._imu_robot_origin = None
+        self._imu_resume_session = None
+        self._phone_epoch = 0
+        self._init_imu_profiles(str(self.declare_parameter(
+            'imu_calibration_file', '~/.config/diode_arm_teleop_app/imu_calibrations.json').value))
         self._web_httpd = None
         self._web_thread = None
 
@@ -433,7 +339,7 @@ class ArTeleopNode(Node):
             # 当前位姿只是键盘起点，不是运动指令。第一次输入变化后才下发。
             self._last_moveit_cmd = dict(self._latest)
             self._servo_target_active = False
-            self._target_live_until = 0.0
+            self._phone_live_until = 0.0
             self._published_seq = self._seq
             self._start_keyboard()
             self.get_logger().info(
@@ -444,6 +350,7 @@ class ArTeleopNode(Node):
         self._start_ws_server()
         if self.web_ui:
             self._start_web_server()
+        self.get_logger().info(f'Default control: {self.arm_label} {self.arm}, TF {self.robot_state_link}, target {self.moveit_topic}')
         self.get_logger().info('ARPose has been ready, waiting for phone connection...')
         self.get_logger().info(
             f'WebSocket: ws://<本机局域网IP>:{self.port} '
@@ -532,9 +439,9 @@ class ArTeleopNode(Node):
         gripper = max(0.0, min(1.0, gripper))
 
         with self._lock:
-            if self._j0_paused or self._phone_resume_required:
+            if self._j0_paused or self._phone_resume_required or self._phone_paused:
                 return
-            self._target_live_until = max(self._target_live_until, time.monotonic() + 0.3)
+            self._phone_live_until = max(self._phone_live_until, time.monotonic() + 0.3)
             prev = self._latest
             if self.teleop_mode == 'keyboard':
                 # 手机的位置字段忽略，只用姿态；位置来自键盘
@@ -578,38 +485,46 @@ class ArTeleopNode(Node):
 
     # ---------------- 发布 ----------------
     def _publish_latest(self):
+        # Compose and publish under one lock: a phone pause cannot race with
+        # a staged phone frame or cancel an active keyboard translation.
         with self._lock:
             cmd = self._latest
-            if cmd is None or self._j0_paused:
+            if cmd is None or not self._arm_input_live(time.monotonic()):
+                self._servo_target_active = False
                 return
             new_frame = self._seq != self._published_seq
             self._published_seq = self._seq
             self._last_gripper = cmd['gripper']
-            # 即使没有新帧，也要重试尚在等待停稳/限速的 MoveIt 目标。
-            moveit_due = (self.moveit_pub is not None and
-                          self._moveit_target_due(cmd))
-
-        if new_frame:
-            stamp = self.get_clock().now().to_msg()
-            pose_stamped = PoseStamped()
-            pose_stamped.header.stamp = stamp
-            pose_stamped.header.frame_id = self.frame_id
-            pose_stamped.pose = self._make_pose(cmd)
-            self.pose_pub.publish(pose_stamped)
-            self.gripper_pub.publish(Float32(data=cmd['gripper']))
-
+            moveit_due = (self.moveit_pub is not None and self._moveit_target_due(cmd))
+            if new_frame:
+                stamp = self.get_clock().now().to_msg()
+                pose_stamped = PoseStamped()
+                pose_stamped.header.stamp = stamp
+                pose_stamped.header.frame_id = self.frame_id
+                pose_stamped.pose = self._make_pose(cmd)
+                self.pose_pub.publish(pose_stamped)
+                self.gripper_pub.publish(Float32(data=cmd['gripper']))
+            if moveit_due:
+                self.moveit_pub.publish(self._make_pose(cmd))
         if moveit_due:
-            self.moveit_pub.publish(self._make_pose(cmd))
             self.get_logger().info(
                 f'MoveIt target sent: ({cmd["x"]:.3f}, '
                 f'{cmd["y"]:.3f}, {cmd["z"]:.3f}), '
                 f'quat=({cmd["qx"]:.3f}, {cmd["qy"]:.3f}, '
                 f'{cmd["qz"]:.3f}, {cmd["qw"]:.3f})')
 
+    def _arm_input_live(self, now):
+        if self._imu.collecting or self._j0_paused:
+            return False
+        return (now < self._keyboard_live_until or
+                (not self._phone_paused and not self._phone_resume_required and
+                 now < self._phone_live_until))
+
     def _moveit_target_due(self, cmd):
         now = time.monotonic()
-        # Heartbeats exist only while real input is live; never replay a disconnected phone.
-        if now > self._target_live_until:
+        # Independent input lifetimes: a paused/disconnected phone neither
+        # shortens a keyboard command nor keeps its own old target alive.
+        if not self._arm_input_live(now):
             self._servo_target_active = False
             return False
         # 默认连续跟随，不等手机停稳；可通过参数恢复停稳等待。
@@ -779,6 +694,9 @@ class ArTeleopNode(Node):
 
     def _kb_move(self, delta):
         with self._lock:
+            if self._imu.collecting:
+                self.get_logger().warn('方向标定进行中，键盘位置输入暂不可用；完成或退出标定后自动恢复')
+                return
             axis = self._kb_axis
             new = list(self._kb_pos)
             new[axis] = min(max(new[axis] + delta,
@@ -797,7 +715,7 @@ class ArTeleopNode(Node):
                         self._latest, x=new[0], y=new[1], z=new[2])
                 self._seq += 1
                 self._cmd_change_time = time.monotonic()
-                self._target_live_until = time.monotonic() + 1.0
+                self._keyboard_live_until = time.monotonic() + 1.0
             pos = list(self._kb_pos)
         if clamped:
             self.get_logger().info(
@@ -829,9 +747,14 @@ class ArTeleopNode(Node):
                 gripper=self._last_gripper)
             self._last_moveit_cmd = dict(self._latest)
             self._servo_target_active = False
-            self._target_live_until = 0.0
+            self._phone_live_until = self._keyboard_live_until = 0.0
             self._cmd_change_time = time.monotonic()
             self._web_ref = None
+            self._imu_phone_origin = None
+            self._imu_robot_origin = None
+            self._imu_resume_session = None
+            if self._imu.mapping is not None:
+                self._phone_paused = True
             # Internal sync while paused must not release old phone input.
             if not self._j0_paused:
                 self._phone_resume_required = False
@@ -858,6 +781,8 @@ class ArTeleopNode(Node):
             if msg.data:
                 self._j0_paused = True
                 self._phone_resume_required = True
+                self._phone_live_until = self._keyboard_live_until = 0.0
+                self._servo_target_active = False
                 if self._j0_target is None:
                     self._j0_target = self._j0_angle
             # False alone must not resume a stale arm target. Keys 1/2/3
@@ -872,12 +797,17 @@ class ArTeleopNode(Node):
 
     def _kb_request_mode(self, active):
         with self._lock:
+            if self._imu.collecting:
+                self.get_logger().warn('方向标定进行中，请先完成或退出标定，再切换底座电机模式')
+                return
             if self._j0_pending is not None:
                 self.get_logger().warn('[J0] mode switch pending; wait')
                 return
-            # Pause immediately, including while a switch is refused as busy.
+            # J0 remains an arm-wide interlock, independent of phone pause.
             self._j0_paused = True
             self._phone_resume_required = True
+            self._phone_live_until = self._keyboard_live_until = 0.0
+            self._servo_target_active = False
             if not self._j0_client.service_is_ready():
                 self.get_logger().warn('[J0] mode service unavailable; arm input paused. '
                                        'Start/restart demo, then retry 4 or 1/2/3')
@@ -919,6 +849,8 @@ class ArTeleopNode(Node):
 
     def _kb_move_j0(self, degrees):
         with self._lock:
+            if self._imu.collecting:
+                return
             target = self._j0_target
         if target is None:
             self.get_logger().warn('[J0] press 4 and wait for angle mode confirmation')
@@ -927,6 +859,8 @@ class ArTeleopNode(Node):
 
     def _kb_set_j0(self, target):
         with self._lock:
+            if self._imu.collecting:
+                return
             if not self._j0_active or self._j0_pending is not None:
                 self.get_logger().warn('[J0] angle mode not confirmed; press 4 and wait')
                 return
@@ -1020,67 +954,191 @@ class ArTeleopNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f'web UI disabled: {exc!r}')
 
-    def _handle_web_pose(self, raw):
-        try:
-            data = json.loads(raw.decode('utf-8'))
-        except Exception:  # noqa: BLE001
-            return
-        if data.get('reset'):
-            with self._lock:
-                self._web_ref = None
-                if not self._j0_paused:
-                    self._phone_resume_required = False
-            self.get_logger().info('web: orientation reference reset')
-            return
-        q = data.get('qrel')
-        if not isinstance(q, dict):
-            return
-        try:
-            dq = [float(q['x']), float(q['y']),
-                  float(q['z']), float(q['w'])]
-        except (KeyError, TypeError, ValueError):
-            return
-        if not all(math.isfinite(v) for v in dq):
-            return
-        dq = _quat_norm(dq)
+    def _fresh_imu_transform(self):
+        tf = self.tf_buffer.lookup_transform(self.frame_id, self.robot_state_link, rclpy.time.Time())
+        age = (self.get_clock().now() - rclpy.time.Time.from_msg(tf.header.stamp)).nanoseconds / 1e9
+        if not -0.05 <= age <= 0.5:
+            raise ValueError('机器人位置反馈中断了。请先检查机器人程序和连接，恢复后再试；手机控制保持暂停。')
+        return tf.transform
 
+    def _init_imu_profiles(self, path):
+        self._imu_profiles = CalibrationProfiles(path)
+        profile = self._imu_profiles.default()
+        if self._imu_profiles.error:
+            self.get_logger().warn('已保存的手机标定未加载：'+self._imu_profiles.error)
+        elif profile is not None:
+            self._imu.load_profile(profile)
+            self._pause_phone()  # Loading a file never starts motion or blocks the keyboard.
+
+    def _imu_status(self):
         with self._lock:
+            return dict(self._imu.status(), paused=self._phone_paused, arm=self.arm,
+                        saved_profiles=self._imu_profiles.status(), phone_epoch=self._phone_epoch,
+                        keyboard_blocked=self._imu.collecting or self._j0_paused,
+                        keyboard_block_reason=('calibration' if self._imu.collecting else
+                                               'j0' if self._j0_paused else None),
+                        arm_label=self.arm_label, robot_state_link=self.robot_state_link,
+                        moveit_target_topic=self.moveit_topic, frame_id=self.frame_id)
+
+    def _pause_phone(self):
+        """Stop phone input only; preserve any active keyboard translation."""
+        self._phone_epoch += 1
+        self._phone_paused = True
+        self._phone_live_until = 0.0
+        if time.monotonic() >= self._keyboard_live_until:
+            self._servo_target_active = False
+        self._imu_phone_origin = self._imu_robot_origin = None
+        self._imu_resume_session = None
+        self._phone_resume_required = True
+
+    def _handle_imu_calibration(self, data):
+        if not isinstance(data, dict):
+            raise ValueError('请求必须是 JSON 对象')
+        action, session = data.get('action'), data.get('session')
+        with self._lock:
+            if action == 'start':
+                if self._j0_paused or self._j0_pending is not None:
+                    raise ValueError('电脑目前在底座电机模式。请在遥控终端按 1、2 或 3 切回手臂控制，等机械臂停稳，再开始方向设置。')
+                if 'second_axis' in data:
+                    raise ValueError('方向设置步骤已更新，请刷新手机页面后重新开始。')
+                self._imu.start(session, data.get('hand', 'right' if self.arm == 'arm1' else 'left'))
+                self._pause_phone()
+                # Only calibration, not ordinary phone pause, blocks keyboard.
+                self._keyboard_live_until = 0.0
+                self._servo_target_active = False
+            elif action == 'capture':
+                if data.get('phase') != self._imu.phase:
+                    raise ValueError('这一步已经记录过了。请看页面上的新步骤，不要重复记录。')
+                self._imu.capture(session, data.get('samples'), data.get('sample_age_ms'))
+            elif action == 'apply':
+                save = data.get('save', False)
+                if not isinstance(save, bool):
+                    raise ValueError('请选择“保存并使用”或“仅本次使用”。')
+                record = None
+                if save:
+                    # Persist before committing: disk failure keeps the review
+                    # available so the person can retry or use it temporarily.
+                    candidate = self._imu.candidate_profile(session)
+                    record = self._imu_profiles.save(**candidate, name=data.get('name', ''))
+                self._imu.apply(session)
+                if record is not None:
+                    self._imu.profile_id, self._imu.profile_name = record['id'], record['name']
+                self._pause_phone()
+            elif action == 'use_profile':
+                if self._imu.collecting:
+                    raise ValueError('请先完成或退出当前方向设置，再切换已保存的方案。')
+                record = self._imu_profiles.select(data.get('profile_id'))
+                self._pause_phone()
+                self._imu.load_profile(record)
+            elif action == 'cancel':
+                self._imu.cancel(session)
+                self._pause_phone()
+            elif action == 'clear':
+                if self._imu.collecting:
+                    self._imu.check_session(session)
+                self._imu = ImuCalibration()
+                self._pause_phone()
+            elif action == 'pause':
+                self._pause_phone()
+            elif action == 'resume':
+                # A failed re-alignment must never leave the previous stream live.
+                self._pause_phone()
+                if self._imu.collecting or self._j0_paused or self._j0_pending is not None:
+                    raise ValueError('还不能开始遥控：请先完成或退出方向设置；如果电脑在底座电机模式，请按 1、2 或 3 切回手臂控制。')
+                reference_required = (self._imu.profile_id is not None and
+                                      (self._imu.needs_reference or session != self._imu.active_session))
+                if reference_required and data.get('reference_pose') is not True:
+                    raise ValueError('使用已保存的方案时，请先把拿手机的手臂在身体侧面抬平，保持原来的握法，再点“侧面已抬平，开始手机控制”。不需要重做两个标定动作。')
+                if (self._imu.mapping is not None and session != self._imu.active_session and
+                        self._imu.profile_id is None):
+                    raise ValueError('这次标定没有保存，不能跨手机页面沿用。请重新标定，或选择一套已保存的方案。')
+                age = data.get('sample_age_ms')
+                if not isinstance(age, (int, float)) or not math.isfinite(age) or not 0 <= age <= 250:
+                    raise ValueError('手机方向数据中断了。请保持本页打开，检查运动传感器权限，拿稳手机后再试。')
+                origin = quaternion(data.get('qabs'))
+                try:
+                    tf = self._fresh_imu_transform()
+                except Exception as exc:
+                    raise ValueError('暂时读不到机器人当前的位置和朝向，手机控制保持暂停。请检查机器人程序和连接，恢复后再点“开始手机控制”。') from exc
+                q = tf.rotation
+                if reference_required:
+                    self._imu.bind_reference(session, origin)
+                self._imu_phone_origin = origin
+                self._imu_robot_origin = quaternion([q.x, q.y, q.z, q.w])
+                self._imu_resume_session = session
+                if self._latest is None:
+                    self._kb_pos = [tf.translation.x, tf.translation.y, tf.translation.z]
+                    self._latest = dict(x=tf.translation.x, y=tf.translation.y, z=tf.translation.z,
+                                        gripper=self._last_gripper)
+                # Re-align orientation only; preserve keyboard position and
+                # any pending keyboard publication.
+                self._latest = dict(self._latest, qx=q.x, qy=q.y, qz=q.z, qw=q.w)
+                self._phone_live_until = 0.0
+                self._web_ref = list(self._imu_robot_origin)
+                self._phone_resume_required, self._phone_paused = False, False
+                self._seq += 1
+                if time.monotonic() >= self._keyboard_live_until:
+                    self._last_moveit_cmd = dict(self._latest)
+                    self._servo_target_active = False
+                    self._published_seq = self._seq
+            else:
+                raise ValueError('没有认出这次操作，请刷新手机页面后重试。')
+            return self._imu_status()
+
+    def _handle_web_pose(self, raw):
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError('姿态必须是 JSON 对象')
+        with self._lock:
+            if self._phone_paused:
+                return  # Late/in-flight packets cannot drive the arm during calibration.
+            if self._imu.profile_id is not None and data.get('phone_epoch') != self._phone_epoch:
+                return  # Never interpret a late packet with a newly selected profile.
+            if data.get('reset'):
+                self._web_ref = None
+                self._imu_phone_origin = self._imu_robot_origin = None
+                self._imu_resume_session = None
+                self._phone_live_until = 0.0
+                if time.monotonic() >= self._keyboard_live_until:
+                    self._servo_target_active = False
+                if self._imu.mapping is not None:
+                    self._pause_phone()  # Calibrated control requires absolute IMU re-alignment.
+                elif not self._j0_paused:
+                    self._phone_resume_required = False
+                return
             if self._j0_paused or self._phone_resume_required:
                 return
-            if self._web_ref is None:
-                try:
-                    tf = self.tf_buffer.lookup_transform(
-                        self.frame_id, self.robot_state_link,
-                        rclpy.time.Time())
-                    ref = [tf.transform.rotation.x, tf.transform.rotation.y,
-                           tf.transform.rotation.z, tf.transform.rotation.w]
-                except Exception:  # noqa: BLE001
-                    ref = [0.0, 0.0, 0.0, 1.0]
-                    self.get_logger().warn(
-                        'web: no TF yet, reference = identity; '
-                        'press "重新对准" after the robot is up')
-                self._web_ref = _quat_norm(ref)
-                self.get_logger().info(
-                    'web: latched reference orientation '
-                    f'({self._web_ref[0]:.3f}, {self._web_ref[1]:.3f}, '
-                    f'{self._web_ref[2]:.3f}, {self._web_ref[3]:.3f})')
-
-            # target = R_ref * M * dq * M^-1
-            mapped = _quat_mul(
-                _quat_mul(self.web_map, dq), _quat_inv(self.web_map))
-            target = _quat_mul(self._web_ref, mapped)
-
-            self._target_live_until = max(self._target_live_until, time.monotonic() + 0.3)
+            if self._imu.mapping is not None:
+                if (data.get('session') != self._imu.active_session or
+                        self._imu_phone_origin is None or self._imu_robot_origin is None):
+                    raise ValueError('请回到完成方向设置的手机页面，拿稳手机，再点“开始手机控制”。')
+                qabs = quaternion(data.get('qabs'))
+                delta = multiply(qabs, inverse(self._imu_phone_origin))
+                mapped = multiply(multiply(self._imu.mapping, delta), inverse(self._imu.mapping))
+                # Base-frame yaw must PRE-multiply the starting end-effector attitude.
+                target = quaternion(multiply(mapped, self._imu_robot_origin))
+            else:
+                if self._imu_resume_session is not None and data.get('session') != self._imu_resume_session:
+                    raise ValueError('另一个手机页面正在控制。请先暂停遥控，再在当前手机页面拿稳手机，点“开始手机控制”。')
+                dq = quaternion(data.get('qrel'))
+                if self._web_ref is None:
+                    try:
+                        tf = self.tf_buffer.lookup_transform(self.frame_id, self.robot_state_link, rclpy.time.Time())
+                        q = tf.transform.rotation
+                        self._web_ref = quaternion([q.x, q.y, q.z, q.w])
+                    except Exception as exc:
+                        raise ValueError('读不到机器人当前的位置和朝向。请先启动机器人程序，等位置反馈恢复后再试。') from exc
+                mapped = multiply(multiply(self.web_map, dq), inverse(self.web_map))
+                target = quaternion(multiply(self._web_ref, mapped))
+            self._phone_live_until = max(self._phone_live_until, time.monotonic()+0.3)
             prev = self._latest
             if prev is None:
-                cmd = dict(
-                    x=self._kb_pos[0], y=self._kb_pos[1], z=self._kb_pos[2],
-                    qx=target[0], qy=target[1], qz=target[2], qw=target[3],
-                    gripper=self._last_gripper)
+                cmd = dict(x=self._kb_pos[0], y=self._kb_pos[1], z=self._kb_pos[2],
+                           qx=target[0], qy=target[1], qz=target[2], qw=target[3],
+                           gripper=self._last_gripper)
                 self._cmd_change_time = time.monotonic()
             else:
-                cmd = dict(prev, qx=target[0], qy=target[1],
-                           qz=target[2], qw=target[3])
+                cmd = dict(prev, qx=target[0], qy=target[1], qz=target[2], qw=target[3])
                 if self._orientation_changed(prev, cmd):
                     self._cmd_change_time = time.monotonic()
             self._latest = cmd

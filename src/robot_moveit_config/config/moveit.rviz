@@ -28,6 +28,8 @@ Visualization Manager:
       Velocity_Scaling_Factor: 1.0
       Acceleration_Scaling_Factor: 1.0
       MoveIt_Use_Constraint_Aware_IK: true
+      Planning Request:
+        Planning Group: arm1
       Value: true
   Global Options:
     Fixed Frame: base_link

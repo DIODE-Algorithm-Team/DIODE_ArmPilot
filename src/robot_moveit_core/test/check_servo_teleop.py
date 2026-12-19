@@ -20,8 +20,9 @@ from trajectory_msgs.msg import JointTrajectory
 from visualization_msgs.srv import GetInteractiveMarkers
 
 
-def prepare_mock_arm(n, joints, wait, call, pump):
-    names = ['A1_J' + str(i) for i in range(1, 8)]
+def prepare_mock_arm(n, joints, wait, call, pump, arm='arm1'):
+    prefix = 'A2_J' if arm == 'arm1' else 'A1_J'
+    names = [prefix + str(i) for i in range(1, 8)]
     # A test-only, collision-checked PTP from extension into a bent posture.
     safe_seed = [1.12419, 1.24349, .380639, 1.30339, .175921, -.580215, 1.05293]
     if max(abs(joints[k]-v) for k, v in zip(names, safe_seed)) < .02:
@@ -32,7 +33,7 @@ def prepare_mock_arm(n, joints, wait, call, pump):
     candidates = [safe_seed]
     for values in candidates:
         req = GetStateValidity.Request()
-        req.group_name = 'arm0'
+        req.group_name = arm
         values = dict(zip(names, values))
         full = dict(joints, **values)
         req.robot_state.joint_state.name = list(full)
@@ -47,7 +48,7 @@ def prepare_mock_arm(n, joints, wait, call, pump):
     assert action.wait_for_server(timeout_sec=5)
     goal = MoveGroup.Goal()
     req = goal.request
-    req.group_name, req.pipeline_id, req.planner_id = 'arm0', 'pilz_industrial_motion_planner', 'PTP'
+    req.group_name, req.pipeline_id, req.planner_id = arm, 'pilz_industrial_motion_planner', 'PTP'
     req.allowed_planning_time = 3.
     req.max_velocity_scaling_factor = req.max_acceleration_scaling_factor = .15
     req.start_state.joint_state.name = list(joints)
@@ -69,8 +70,12 @@ def prepare_mock_arm(n, joints, wait, call, pump):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arm', choices=['arm0', 'arm1'], default='arm1')
     parser.add_argument('--require-rviz', action='store_true')
     options = parser.parse_args()
+    arm = options.arm
+    prefix = 'A2_J' if arm == 'arm1' else 'A1_J'
+    link = prefix+'7'
     if os.environ.get('ROS_DOMAIN_ID') != '49':
         raise RuntimeError('Requires isolated mock domain 49')
     rclpy.init()
@@ -79,17 +84,17 @@ def main():
     subs = [
         n.create_subscription(JointState, '/joint_states',
                               lambda m: joints.update(zip(m.name, m.position)), 30),
-        n.create_subscription(JointTrajectory, '/arm0_controller/joint_trajectory',
+        n.create_subscription(JointTrajectory, f'/{arm}_controller/joint_trajectory',
                               lambda m: paths.append((time.monotonic(), m)), 100),
-        n.create_subscription(ServoStatus, '/servo_arm0/status',
+        n.create_subscription(ServoStatus, f'/servo_{arm}/status',
                               lambda m: statuses.append(m.code), 100),
     ]
     buffer = tf2_ros.Buffer()
     listener = tf2_ros.TransformListener(buffer, n)
-    pub = n.create_publisher(Pose, '/arm0/targetpose', 1)
+    pub = n.create_publisher(Pose, f'/{arm}/targetpose', 1)
     j0pub = n.create_publisher(Float64, '/j0/target_angle', 1)
     mode = n.create_client(SetBool, '/teleop/j0_mode')
-    names = ['A1_J' + str(i) for i in range(1, 8)]
+    names = [prefix + str(i) for i in range(1, 8)]
     markers = n.create_client(GetInteractiveMarkers,
         '/rviz_moveit_motion_planning_display/robot_interaction_interactive_marker_topic/get_interactive_markers')
 
@@ -113,7 +118,7 @@ def main():
         return f.result()
 
     def current():
-        t = buffer.lookup_transform('base_link', 'A1_J7', rclpy.time.Time()).transform
+        t = buffer.lookup_transform('base_link', link, rclpy.time.Time()).transform
         p = Pose()
         p.position.x, p.position.y, p.position.z = t.translation.x, t.translation.y, t.translation.z
         p.orientation = t.rotation
@@ -140,7 +145,7 @@ def main():
         wait(lambda: len(joints) >= 17 and pub.get_subscription_count() > 0)
         pump(.5)
         assert call(mode, SetBool.Request(data=False)).success
-        prepare_mock_arm(n, joints, wait, call, pump)
+        prepare_mock_arm(n, joints, wait, call, pump, arm)
         for axis in 'xyz':
             goal = current()
             setattr(goal.position, axis, getattr(goal.position, axis)+.005)
@@ -153,7 +158,7 @@ def main():
             assert rate > 60, rate
             if options.require_rviz:
                 response = call(markers, GetInteractiveMarkers.Request())
-                marker = next(m for m in response.markers if m.name == 'EE:goal_A1_J7')
+                marker = next(m for m in response.markers if m.name == 'EE:goal_'+link)
                 marker_pe, marker_ae = errors(marker.pose, goal)
                 assert marker_pe < .0015 and marker_ae < .015, (axis, marker_pe, marker_ae)
                 print('PASS actual RViz interactive goal', axis, flush=True)
@@ -170,7 +175,7 @@ def main():
         assert pe < .0015 and ae < .015, (pe, ae, set(statuses))
         if options.require_rviz:
             response = call(markers, GetInteractiveMarkers.Request())
-            marker = next(m for m in response.markers if m.name == 'EE:goal_A1_J7')
+            marker = next(m for m in response.markers if m.name == 'EE:goal_'+link)
             assert errors(marker.pose, goal)[1] < .015
             print('PASS actual RViz interactive goal rotation', flush=True)
         print('PASS phone-like yaw: error_deg=', round(math.degrees(ae), 3), flush=True)

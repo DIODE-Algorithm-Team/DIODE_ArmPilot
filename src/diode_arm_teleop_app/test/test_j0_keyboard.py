@@ -9,7 +9,14 @@ from diode_arm_teleop_app.ar_teleop_node import ArTeleopNode
 
 def bridge():
     node = object.__new__(ArTeleopNode)
-    node._lock = threading.Lock()
+    from diode_arm_teleop_app.imu_calibration import ImuCalibration
+    node._lock = threading.RLock()
+    node._imu = ImuCalibration()
+    node._phone_paused = False
+    node._imu_resume_session = None
+    node._phone_live_until = 0.
+    node._keyboard_live_until = 0.
+    node._servo_target_active = False
     node._j0_active = True
     node._j0_paused = True
     node._j0_pending = None
@@ -108,3 +115,21 @@ def test_phone_pose_stays_blocked_until_explicit_realign():
     assert not node._phone_resume_required
     node._handle_web_pose(data)
     assert node._latest != original
+
+
+def test_phone_pause_does_not_block_j0_keyboard():
+    node = bridge()
+    node._phone_paused = True
+    with patch('diode_arm_teleop_app.ar_teleop_node.time.monotonic', return_value=10.1):
+        node._kb_move_j0(1.)
+    node._j0_pub.publish.assert_called_once()
+
+
+def test_phone_pause_does_not_block_requesting_j0_mode():
+    node = bridge()
+    node._phone_paused = True
+    node._j0_client = Mock()
+    node._j0_client.service_is_ready.return_value = True
+    with patch('diode_arm_teleop_app.ar_teleop_node.time.monotonic', return_value=10.1):
+        node._kb_request_mode(True)
+    node._j0_client.call_async.assert_called_once()
