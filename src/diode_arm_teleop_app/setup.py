@@ -24,7 +24,9 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'ar_teleop_node = diode_arm_teleop_app.ar_teleop_node:main'
+            'ar_teleop_node = diode_arm_teleop_app.ar_teleop_node:main',
+            'semi_auto_node = diode_arm_teleop_app.semi_auto_node:main',
+            'serial_mcu_sim = diode_arm_teleop_app.serial_mcu_sim:main'
         ],
     },
 )

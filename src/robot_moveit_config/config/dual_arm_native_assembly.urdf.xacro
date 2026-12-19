@@ -2,6 +2,11 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dual_arm_native_assembly">
     <xacro:arg name="initial_positions_file" default="initial_positions.yaml" />
 
+    <xacro:arg name="hardware_plugin" default="mock_components/GenericSystem"/>
+    <xacro:arg name="serial_port" default="/dev/ttyUSB0"/>
+    <xacro:arg name="serial_baud" default="460800"/>
+    <xacro:arg name="enable_commands" default="false"/>
+
     <!-- Import dual_arm_native_assembly urdf file -->
     <xacro:include filename="$(find robot_description)/dual_arm_view.urdf" />
 
@@ -9,6 +14,6 @@
     <xacro:include filename="dual_arm_native_assembly.ros2_control.xacro" />
 
 
-    <xacro:dual_arm_native_assembly_ros2_control name="FakeSystem" initial_positions_file="$(arg initial_positions_file)"/>
+    <xacro:dual_arm_native_assembly_ros2_control name="FakeSystem" initial_positions_file="$(arg initial_positions_file)" hardware_plugin="$(arg hardware_plugin)" serial_port="$(arg serial_port)" serial_baud="$(arg serial_baud)" enable_commands="$(arg enable_commands)"/>
 
 </robot>

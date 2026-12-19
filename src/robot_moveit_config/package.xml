@@ -20,6 +20,8 @@
 
   <exec_depend>moveit_ros_move_group</exec_depend>
   <exec_depend>robot_moveit_core</exec_depend>
+  <exec_depend>diode_arm_hardware</exec_depend>
+  <exec_depend>diode_arm_teleop_app</exec_depend>
   <exec_depend>moveit_kinematics</exec_depend>
   <exec_depend>moveit_planners</exec_depend>
   <exec_depend>moveit_simple_controller_manager</exec_depend>

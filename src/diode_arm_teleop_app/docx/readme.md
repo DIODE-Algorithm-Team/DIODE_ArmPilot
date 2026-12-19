@@ -11,8 +11,8 @@
 连接手机
 1. 查电脑 IP（手机和电脑必须同一 Wi-Fi，192开头的是本机虚拟地址）：
 hostname -I
-10.201.196.20
-https://10.201.196.20:8443/
+10.53.252.20
+https://10.53.252.20:8443/
 2. 打开 ARPose → 右上角设置（扳手）：
    - IP Address：电脑的局域网 IP
    - Port：8765
@@ -285,3 +285,8 @@ ROS_DOMAIN_ID=49 python3 src/robot_moveit_core/test/check_j0_teleop.py --require
 实际关节运动由 MoveIt Servo 和控制器反馈体现。已在隔离 mock 中通过
 `/rviz_moveit_motion_planning_display/robot_interaction_interactive_marker_topic/get_interactive_markers`
 确认 `EE:goal_A2_J7`（默认右臂）的目标随输入更新；左臂需显式选择 arm0。该实现不启用 RViz 外部 plan/execute 控制。
+
+
+# 键盘动作录制 / 回放（v27.1.3 调试）
+
+键盘终端按 `5` 开始录制、`6` 停止保存、`7` 后在 3 秒内按 Enter 确认回放一次、`8` 停止/丢弃录制。无需手机操作。mock 默认录制 Servo 已发给控制器的关节命令（虚拟运动），真机仍录制实际反馈；文件标明来源，mock 文件不能在真机反馈模式直接执行。回放默认关闭，mock 调试须显式使用 `recording_execute_enabled:=true`；启动命令、录制来源和安全限制见工作区 `docs/motion_recording.md`。串口不参与本功能。

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include <action_msgs/srv/cancel_goal.hpp>
 #include <Eigen/Geometry>
 #include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -36,6 +37,9 @@ struct TeleopGate
 {
   std::mutex motion;
   std::atomic<bool> j0_mode{false};
+  std::atomic<bool> automation{false};
+  std::atomic<std::int64_t> automation_heartbeat{0};
+  std::atomic<bool> automation_failed{false};
   std::atomic<std::uint64_t> epoch{0};
   std::int64_t arm_busy_until_ns{0};  // protected by motion
   int active_arm{-1};  // protected by motion
@@ -94,7 +98,7 @@ public:
     target_sub_ = node_->create_subscription<Pose>(
       parameter<std::string>("target_pose_topic", topic), rclcpp::QoS(1),
       [this](Pose::ConstSharedPtr msg) {
-        if (gate_->j0_mode.load()) {return;}
+        if (gate_->j0_mode.load() || gate_->automation.load()) {return;}
         Eigen::Quaterniond q(msg->orientation.w, msg->orientation.x, msg->orientation.y, msg->orientation.z);
         const Eigen::Vector3d p(msg->position.x, msg->position.y, msg->position.z);
         if (!p.allFinite() || !q.coeffs().allFinite() || !std::isfinite(q.norm()) || q.norm() < 1e-9) {
@@ -188,6 +192,14 @@ private:
   {
     std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
     if (!motion.owns_lock()) {return;}
+    if (gate_->automation.load()) {
+      pending_.reset(); input_valid_ = false; epoch_ = gate_->epoch.load();
+      if (steadyNs() - gate_->automation_heartbeat.load() > 500000000 && !automation_held_) {
+        streaming_ = true; hold(); automation_held_ = true;
+      }
+      return;
+    }
+    automation_held_ = false;
     const auto epoch = gate_->epoch.load();
     if (epoch_ != epoch || gate_->j0_mode.load()) {
       pending_.reset(); input_valid_ = false; epoch_ = epoch; hold(); return;
@@ -217,6 +229,7 @@ private:
   {
     std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
     if (!motion.owns_lock()) {return;}
+    if (gate_->automation.load()) {return;}
     if (!input_valid_ || gate_->j0_mode.load() || epoch_ != gate_->epoch.load() ||
       gate_->active_arm != index_ || !freshState() || steadyNs() - input_received_ > 500000000 ||
       status_ == -1 || status_ == 2 || status_ == 5 || status_ == 6) {hold(); return;}
@@ -303,6 +316,7 @@ private:
   std::string frame_, link_, marker_name_;
   double max_translation_;
   std::optional<Target> pending_;
+  bool automation_held_{false};
   bool ready_{false}, request_pending_{false}, input_valid_{false}, streaming_{false};
   std::int64_t request_time_{0}, request_id_{0}, input_received_{0}, marker_discovery_ns_{0};
   geometry_msgs::msg::PoseStamped goal_;
@@ -330,6 +344,42 @@ public:
     mode_pub_ = node_->create_publisher<std_msgs::msg::Bool>(
       "/teleop/j0_active", rclcpp::QoS(1).transient_local());
     publishMode();
+    automation_pub_ = node_->create_publisher<std_msgs::msg::Bool>(
+      "/teleop/automation_active", rclcpp::QoS(1).transient_local());
+    std_msgs::msg::Bool automation_state; automation_state.data = gate_->automation.load();
+    automation_pub_->publish(automation_state);
+    cancel_client_ = node_->create_client<action_msgs::srv::CancelGoal>("/execute_trajectory/_action/cancel_goal");
+    automation_service_ = node_->create_service<std_srvs::srv::SetBool>(
+      "/teleop/automation_mode", [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
+        std_srvs::srv::SetBool::Response::SharedPtr res) {
+        std::unique_lock<std::mutex> motion(gate_->motion, std::try_to_lock);
+        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (!motion.owns_lock()) {res->message = "Motion busy"; return;}
+        if (req->data && (gate_->automation.load() || gate_->j0_mode.load() || gate_->arm_busy_until_ns > now)) {
+          res->message = "Release teleop and J0 mode, wait for stop; automation may already own control"; return;
+        }
+        gate_->automation.store(req->data); ++gate_->epoch;
+        std_msgs::msg::Bool state; state.data = req->data; automation_pub_->publish(state);
+        gate_->automation_failed.store(false); gate_->automation_heartbeat.store(now);
+        res->success = true; res->message = req->data ? "Automation exclusive control acquired" : "Teleop released; re-sync input";
+      });
+    heartbeat_sub_ = node_->create_subscription<std_msgs::msg::Bool>(
+      "/teleop/automation_heartbeat", rclcpp::QoS(1), [this](std_msgs::msg::Bool::ConstSharedPtr msg) {
+        if (msg->data && gate_->automation.load() && !gate_->automation_failed.load()) {
+          gate_->automation_heartbeat.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+      });
+    watchdog_ = node_->create_wall_timer(std::chrono::milliseconds(50), [this]() {
+      const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+      if (gate_->automation.load() && now - gate_->automation_heartbeat.load() > 500000000 &&
+        !gate_->automation_failed.exchange(true)) {
+        if (cancel_client_->service_is_ready()) {cancel_client_->async_send_request(std::make_shared<action_msgs::srv::CancelGoal::Request>());}
+        RCLCPP_ERROR(node_->get_logger(), "Automation heartbeat lost; cancel requested, arm hold, TELEOP REMAINS LOCKED");
+      }
+    });
     mode_service_ = node_->create_service<std_srvs::srv::SetBool>(
       "/teleop/j0_mode", [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
         std_srvs::srv::SetBool::Response::SharedPtr res) {
@@ -339,6 +389,7 @@ public:
         }
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (gate_->automation.load()) {res->message = "Automation owns motion"; return;}
         if (req->data && gate_->arm_busy_until_ns > now_ns) {
           res->message = "Arm Servo busy; release arm input, wait for stop, and retry"; return;
         }
@@ -351,7 +402,7 @@ public:
     target_sub_ = node_->create_subscription<std_msgs::msg::Float64>(
       "/j0/target_angle", rclcpp::QoS(1), [this](std_msgs::msg::Float64::SharedPtr msg) {
         const auto epoch = gate_->epoch.load();
-        if (!gate_->j0_mode.load()) {return;}
+        if (!gate_->j0_mode.load() || gate_->automation.load()) {return;}
         std::lock_guard<std::mutex> lock(pending_mutex_);
         pending_ = std::make_pair(msg->data, epoch);
       });
@@ -361,7 +412,7 @@ public:
       if (!motion.owns_lock()) {return;}
       std::optional<std::pair<double, std::uint64_t>> target;
       {std::lock_guard<std::mutex> lock(pending_mutex_); target.swap(pending_);}
-      if (target && gate_->j0_mode.load() && target->second == gate_->epoch.load()) {execute(target->first);}
+      if (target && !gate_->automation.load() && gate_->j0_mode.load() && target->second == gate_->epoch.load()) {execute(target->first);}
     }, motion_group_);
     RCLCPP_INFO(node_->get_logger(),
       "J0 ready: /j0/target_angle radians; /teleop/j0_mode; +/-30 deg, max step 10 deg, collision checks ON");
@@ -420,7 +471,12 @@ private:
   std::shared_ptr<TeleopGate> gate_;
   std::mutex pending_mutex_;
   std::optional<std::pair<double, std::uint64_t>> pending_;
+  rclcpp::Client<action_msgs::srv::CancelGoal>::SharedPtr cancel_client_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr automation_service_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr heartbeat_sub_;
+  rclcpp::TimerBase::SharedPtr watchdog_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr mode_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr automation_pub_;
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr mode_service_;
   rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr target_sub_;
   rclcpp::CallbackGroup::SharedPtr motion_group_;
@@ -456,6 +512,21 @@ int main(int argc, char * argv[])
       set("collision_check_rate", 50.0); set("use_smoothing", true);
       set("scale.linear", 0.15); set("scale.rotational", 0.35);
       set("pose_tracking.linear_tolerance", 0.001); set("pose_tracking.angular_tolerance", 0.01);
+      // MoveIt Servo defaults (17/30) assume longer arms; this arm geometry has a
+      // Jacobian condition-number floor near 18.4, so default 30 halted ordinary
+      // bent poses. Keep deceleration and a finite hard stop calibrated for this
+      // robot; truly straight/aligned singular poses have far higher values.
+      set("lower_singularity_threshold", 40.0);
+      set("hard_stop_singularity_threshold", 80.0);
+      // RViz only shows a collision on actual overlap/contact. Servo's default
+      // proximity margins (10 mm self / 20 mm scene) decelerated the arm while
+      // RViz still showed a collision-free path. Keep collision checking and
+      // its hard stop on real collision, but remove the pre-contact margins so
+      // Servo stops exactly when the robot actually collides.
+      // Servo requires a value strictly greater than 0; 0.1 mm is the minimum
+      // practical pre-contact margin, so stopping is effectively on real contact.
+      set("self_collision_proximity_threshold", 0.0001);
+      set("scene_collision_proximity_threshold", 0.0001);
       double scaling = 0.8;
       source->get_parameter_or("teleop_velocity_scaling", scaling, scaling);
       if (!std::isfinite(scaling) || scaling <= 0.0 || scaling > 1.0) {

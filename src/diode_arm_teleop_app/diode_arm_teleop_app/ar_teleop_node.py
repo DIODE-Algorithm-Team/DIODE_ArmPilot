@@ -56,7 +56,7 @@ import tty
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Pose, PoseStamped
-from std_msgs.msg import Bool, Float32, Float64
+from std_msgs.msg import Bool, Float32, Float64, String
 from std_srvs.srv import SetBool
 from sensor_msgs.msg import JointState
 from rclpy.qos import QoSProfile, DurabilityPolicy
@@ -96,6 +96,7 @@ def _quat_norm(q):
 from .imu_web import WEB_PAGE as _WEB_PAGE
 from .imu_calibration import ImuCalibration, inverse, multiply, quaternion
 from .imu_profiles import CalibrationProfiles
+from .motion_web import MotionWebBridge
 
 
 class _WebHandler(http.server.BaseHTTPRequestHandler):
@@ -121,13 +122,15 @@ class _WebHandler(http.server.BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(body)
-        elif self.path == '/imu_calibration' and self.node is not None:
+        elif self.path == '/motion' and self.node is not None:
+            self._json(200, self.node._motion_web.status())
+        elif self.path == '/imu_calibration'  and self.node is not None:
             self._json(200, self.node._imu_status())
         else:
             self._json(404, dict(error='Not found'))
 
     def do_POST(self):
-        if self.path not in ('/pose', '/imu_calibration'):
+        if self.path not in ('/pose', '/imu_calibration', '/motion'):
             self._json(404, dict(error='Not found'))
             return
         try:
@@ -139,7 +142,9 @@ class _WebHandler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             if self.node is None:
                 raise ValueError('遥操作节点尚未就绪')
-            if self.path == '/imu_calibration':
+            if self.path == '/motion':
+                self._json(200, self.node._motion_web.command(json.loads(raw)))
+            elif self.path == '/imu_calibration':
                 result = self.node._handle_imu_calibration(json.loads(raw))
                 self._json(200, result)
             else:
@@ -284,6 +289,7 @@ class ArTeleopNode(Node):
         self._cmd_change_time = 0.0   # 目标最近一次发生明显变化的时间
         self._tf_warn_time = 0.0
         self._stopping = False
+        self._kb_replay_confirm_until = 0.
 
         self._ws_clients = set()
         self._ws_clients_lock = threading.Lock()
@@ -331,6 +337,16 @@ class ArTeleopNode(Node):
             'imu_calibration_file', '~/.config/diode_arm_teleop_app/imu_calibrations.json').value))
         self._web_httpd = None
         self._web_thread = None
+        self._automation_active = False
+        self._automation_needs_sync = False
+        self._motion_web = MotionWebBridge(self)
+        self._last_motion_phase = None
+        if self.teleop_mode == 'keyboard':
+            self._motion_status_sub = self.create_subscription(
+                String, '/semi_auto/status', self._on_motion_status, 10)
+        self._automation_sub = self.create_subscription(
+            Bool, '/teleop/automation_active', self._on_automation_mode,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
         # 初始化会 spin_once 等待 TF。此时不能运行发布定时器，否则可能在
         # TF 尚未就绪时把默认单位四元数当作目标发送，导致启动即旋转。
@@ -439,7 +455,7 @@ class ArTeleopNode(Node):
         gripper = max(0.0, min(1.0, gripper))
 
         with self._lock:
-            if self._j0_paused or self._phone_resume_required or self._phone_paused:
+            if self._j0_paused or self._phone_resume_required or self._phone_paused or getattr(self, '_automation_active', False):
                 return
             self._phone_live_until = max(self._phone_live_until, time.monotonic() + 0.3)
             prev = self._latest
@@ -514,7 +530,7 @@ class ArTeleopNode(Node):
                 f'{cmd["qz"]:.3f}, {cmd["qw"]:.3f})')
 
     def _arm_input_live(self, now):
-        if self._imu.collecting or self._j0_paused:
+        if self._imu.collecting or self._j0_paused or getattr(self, '_automation_active', False):
             return False
         return (now < self._keyboard_live_until or
                 (not self._phone_paused and not self._phone_resume_required and
@@ -630,12 +646,15 @@ class ArTeleopNode(Node):
                 continue
             kind, value = event
             if kind == 'arrow':
+                self._kb_replay_confirm_until = 0.
                 sign = 1.0 if value in ('right', 'up') else -1.0
                 if self._j0_paused:
                     self._kb_move_j0(sign * self._j0_step)
                 else:
                     self._kb_move(sign * self._kb_step)
             elif kind == 'key':
+                if self._kb_motion_key(value):
+                    continue
                 if value in ('1', '2', '3'):
                     self._kb_select_arm(int(value) - 1)
                 elif value == '4':
@@ -661,6 +680,34 @@ class ArTeleopNode(Node):
                     self._kb_sync_current_pose()
                 elif value in ('h', 'H', '?'):
                     self._kb_print_help()
+
+    def _kb_motion_key(self, key):
+        """Use the existing guarded ROS services, without waiting in the input loop."""
+        if key == '7':
+            self._kb_replay_confirm_until = time.monotonic() + 3.
+            self.get_logger().warn(
+                '[动作] 回放会运动：3 秒内按 Enter 确认一次回放；其他键取消。8 随时请求停止。')
+            return True
+        confirm = self._kb_replay_confirm_until
+        self._kb_replay_confirm_until = 0.
+        if key in ('\r', '\n'):
+            if time.monotonic() >= confirm:
+                return True
+            action = 'replay'
+        else:
+            action = {'5': 'record_start', '6': 'record_stop', '8': 'stop'}.get(key)
+        if action is None:
+            return False
+        threading.Thread(target=self._kb_motion_command, args=(action,),
+                         name='keyboard_motion', daemon=True).start()
+        return True
+
+    def _kb_motion_command(self, action):
+        try:
+            result = self._motion_web.command(dict(action=action))
+            self.get_logger().info(f'[动作] {result["message"]}')
+        except Exception as exc:  # service errors must not kill the input thread
+            self.get_logger().error(f'[动作] {exc}')
 
     @staticmethod
     def _read_key_event(fd, timeout):
@@ -697,6 +744,13 @@ class ArTeleopNode(Node):
             if self._imu.collecting:
                 self.get_logger().warn('方向标定进行中，键盘位置输入暂不可用；完成或退出标定后自动恢复')
                 return
+            if getattr(self, '_automation_active', False):
+                return
+            if getattr(self, '_automation_needs_sync', False):
+                if not self._kb_sync_current_pose():
+                    return
+                self._automation_needs_sync = False
+                self._pause_phone()
             axis = self._kb_axis
             new = list(self._kb_pos)
             new[axis] = min(max(new[axis] + delta,
@@ -775,6 +829,47 @@ class ArTeleopNode(Node):
                 self._j0_angle = angle
                 self._j0_stamp = time.monotonic()
 
+    def _on_automation_mode(self, msg):
+        with self._lock:
+            if msg.data == self._automation_active:
+                return
+            self._automation_active = msg.data
+            self._automation_needs_sync = True
+            self._pause_phone()
+            self._keyboard_live_until = 0.
+            self._servo_target_active = False
+
+    def _on_motion_status(self, msg):
+        """Show record/replay phase changes in the keyboard terminal."""
+        try:
+            data = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(data, dict) or data.get('arm') != getattr(self, 'arm', None):
+            return
+        phase = data.get('phase')
+        if phase in (None, '') or phase == self._last_motion_phase:
+            return
+        self._last_motion_phase = phase
+        detail = str(data.get('detail', ''))
+        hints = {
+            'recording': '录制中：按 6 保存，8 丢弃。',
+            'recorded': detail,
+            'record_failed': detail + ' 旧文件保留，可直接按 5 重新录制。',
+            'acquiring': '回放准备中，键盘暂锁定；按 8 可请求停止。',
+            'planning': '回放规划接入路径中，键盘暂锁定；按 8 可请求停止。',
+            'validating': '回放碰撞检查中，键盘暂锁定；按 8 可请求停止。',
+            'approach': '回放接入路径执行中，键盘暂锁定；按 8 可请求停止。',
+            'playback': '回放执行中，键盘暂锁定；按 8 可请求停止。',
+            'done': detail,
+            'preview_ok': detail,
+            'stopped': detail,
+            'failed': detail,
+            'locked_fault': detail,
+        }
+        if phase in hints:
+            self.get_logger().info(f'[动作] 阶段 {phase}: {hints[phase]}')
+
     def _on_j0_mode(self, msg):
         with self._lock:
             self._j0_active = msg.data
@@ -789,6 +884,8 @@ class ArTeleopNode(Node):
             # explicitly synchronize current TF before unpausing publication.
 
     def _kb_select_arm(self, axis):
+        if getattr(self, '_automation_active', False):
+            return
         self._kb_axis = axis
         if self._j0_paused:
             self._kb_request_mode(False)
@@ -797,6 +894,8 @@ class ArTeleopNode(Node):
 
     def _kb_request_mode(self, active):
         with self._lock:
+            if getattr(self, '_automation_active', False):
+                return
             if self._imu.collecting:
                 self.get_logger().warn('方向标定进行中，请先完成或退出标定，再切换底座电机模式')
                 return
@@ -859,6 +958,8 @@ class ArTeleopNode(Node):
 
     def _kb_set_j0(self, target):
         with self._lock:
+            if getattr(self, '_automation_active', False):
+                return
             if self._imu.collecting:
                 return
             if not self._j0_active or self._j0_pending is not None:
@@ -907,7 +1008,8 @@ class ArTeleopNode(Node):
     def _kb_print_help(self):
         self.get_logger().info(
             '[keyboard] 1/2/3 选 X/Y/Z, 4 选底部 J0 角度, ←/→ 减小/增大, '
-            '↑/↓ 也可加减, s 切步长, 0 J0回零, p 状态, r 对准实际末端, Ctrl-C 退出')
+            '↑/↓ 也可加减, s 切步长, 0 J0回零, p 状态, r 对准实际末端；'
+            '5 开始录制, 6 停止保存, 7 后按 Enter 回放一次, 8 停止/丢弃录制, Ctrl-C 退出')
 
     # ---------------- Web 页面（手机浏览器） ----------------
     @staticmethod
@@ -974,8 +1076,8 @@ class ArTeleopNode(Node):
         with self._lock:
             return dict(self._imu.status(), paused=self._phone_paused, arm=self.arm,
                         saved_profiles=self._imu_profiles.status(), phone_epoch=self._phone_epoch,
-                        keyboard_blocked=self._imu.collecting or self._j0_paused,
-                        keyboard_block_reason=('calibration' if self._imu.collecting else
+                        keyboard_blocked=self._imu.collecting or self._j0_paused or getattr(self, '_automation_active', False),
+                        keyboard_block_reason=('automation' if getattr(self, '_automation_active', False) else 'calibration' if self._imu.collecting else
                                                'j0' if self._j0_paused else None),
                         arm_label=self.arm_label, robot_state_link=self.robot_state_link,
                         moveit_target_topic=self.moveit_topic, frame_id=self.frame_id)
@@ -996,6 +1098,8 @@ class ArTeleopNode(Node):
             raise ValueError('请求必须是 JSON 对象')
         action, session = data.get('action'), data.get('session')
         with self._lock:
+            if getattr(self, '_automation_active', False) and action != 'pause':
+                raise ValueError('动作回放占用控制权，请等待完成或停止。')
             if action == 'start':
                 if self._j0_paused or self._j0_pending is not None:
                     raise ValueError('电脑目前在底座电机模式。请在遥控终端按 1、2 或 3 切回手臂控制，等机械臂停稳，再开始方向设置。')

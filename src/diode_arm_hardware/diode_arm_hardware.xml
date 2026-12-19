@@ -1,0 +1,5 @@
+<library path="diode_serial_system">
+  <class name="diode_arm_hardware/SerialSystem" type="diode_arm_hardware::SerialSystem" base_class_type="hardware_interface::SystemInterface">
+    <description>Session-bound serial joints with feedback and command watchdogs.</description>
+  </class>
+</library>

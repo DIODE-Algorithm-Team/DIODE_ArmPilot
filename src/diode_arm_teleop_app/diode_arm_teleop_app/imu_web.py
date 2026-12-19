@@ -19,6 +19,16 @@ button.primary{background:#2163ba;border-color:#559dff}button:disabled{opacity:.
 <section class="card"><h2>手机朝向控制</h2><p id="controlHint">第一次用？先做下面的“手机方向设置”，再开始手机控制。</p>
 <div class="row"><button id="start" class="primary">开始手机控制</button><button id="reset" disabled>重新对准</button><button id="pause">暂停手机控制</button></div>
 <div id="status" role="status">手机尚未开始；键盘位置控制可以单独使用。</div></section>
+<section class="card" id="motionCard"><h2>动作录制 / 重复（调试）</h2>
+<p>先点“开始录制”，用键盘或手机示教，再点“停止并保存”。每只手臂保存一段动作，成功保存后替换旧动作。</p>
+<p class="muted">当前只录制所选手臂的 7 个关节，不录制底座、另一只手臂和夹爪开合；录制和回放期间请保持它们不动。记录真实关节反馈，不是手机原始姿态。</p>
+<div class="row"><button id="recordStart" class="primary" disabled>开始录制</button><button id="recordSave" disabled>停止并保存</button></div>
+<div class="row"><button id="motionReplay" class="primary" disabled>重复一次</button><button id="motionStop" style="background:#742b32;border-color:#ff9b9b">停止执行 / 丢弃录制</button></div>
+<p id="motionStatus" role="status" aria-live="polite">正在连接录制节点…</p>
+<p id="motionSaved" class="muted"></p><p id="motionError" role="alert" style="color:#ffb1ab;overflow-wrap:anywhere"></p>
+<p class="muted">“重复一次”先自动规划到录制起点，再回放到终点，停住后结束，不自动逆向返回、不无限循环。回放可能比示教慢。每次都重新检查碰撞并独占控制，手机保持暂停；完成后键盘从实际末端位置重新接管。</p>
+<p><strong>“停止”是软件停止请求，不是硬件急停。断网或无法确认停车时，请使用硬件急停。</strong>关闭网页不会自动停止已接受的回放。</p>
+</section>
 <section class="card"><h2>已保存的标定</h2>
 <p id="profileActive" class="muted">正在读取记录…</p>
 <label for="profileHand">拿手机的手：</label><select id="profileHand"><option value="right">右手</option><option value="left">左手</option></select>
@@ -46,6 +56,7 @@ const session = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())+'-
 let running=false, q0=null, lastQ=null, lastSample=0, samples=[], sending=false;
 let lastSent=0, attached=false, busy=false, wakeLock=null, state=null;
 let profilesInitialized=false, desiredProfileId=null;
+let motionState=null, motionPending=false;
 function qmul(a,b){const[x,y,z,w]=a,[i,j,k,s]=b;return[w*i+x*s+y*k-z*j,w*j-x*k+y*s+z*i,w*k+x*j-y*i+z*s,w*s-x*i-y*j-z*k];}
 function qinv(q){return[-q[0],-q[1],-q[2],q[3]];}
 function qnorm(q){const n=Math.hypot(...q);return q.map(v=>v/n);}
@@ -104,7 +115,7 @@ function render(s){
  if(m.front_degrees!==undefined)result+='\n侧面到身前：'+m.front_degrees.toFixed(1)+'°（目标约 90°）。';
  if(m.down_degrees!==undefined)result+='\n身前到向下：'+m.down_degrees.toFixed(1)+'°（目标约 90°）。';
  $('result').textContent=result;
- $('controlHint').textContent=s.keyboard_blocked?(s.keyboard_block_reason==='calibration'?'方向设置进行中，键盘和手机暂时锁定；完成或退出设置后，键盘即可使用。':'当前为底座电机模式，键盘可操作底座电机，手臂位置和手机朝向暂不可用。'):(s.paused?'手机朝向控制已暂停；键盘仍可控制位置。想恢复手机控制，拿稳手机后点“开始手机控制”。':'键盘控制位置，手机控制朝向；两者可以独立使用。暂停手机或退出网页，不影响键盘。');
+ $('controlHint').textContent=s.keyboard_blocked?(s.keyboard_block_reason==='automation'?'动作回放占用控制权，键盘、手机和底座电机暂不可操作；结束后手机保持暂停。':s.keyboard_block_reason==='calibration'?'方向设置进行中，键盘和手机暂时锁定；完成或退出设置后，键盘即可使用。':'当前为底座电机模式，键盘可操作底座电机，手臂位置和手机朝向暂不可用。'):(s.paused?'手机朝向控制已暂停；键盘仍可控制位置。想恢复手机控制，拿稳手机后点“开始手机控制”。':'键盘控制位置，手机控制朝向；两者可以独立使用。暂停手机或退出网页，不影响键盘。');
  renderProfiles(s);
  $('start').textContent=needsReference()?'侧面已抬平，开始手机控制':'开始手机控制';
  if(!s.keyboard_blocked&&needsReference())$('controlHint').textContent='已选用保存的方案。请先把拿手机的手臂在身体侧面抬平，再点“侧面已抬平，开始手机控制”。键盘位置控制仍可单独使用。';
@@ -165,5 +176,49 @@ $('useProfile').onclick=()=>guarded(async()=>{
 });
 $('forget').onclick=()=>guarded(async()=>{if(!confirm('本次停用标定参数，改用原来的方向？已保存的历史记录不会删除，键盘不受影响。'))return;running=false;await api('clear');desiredProfileId=null;render(state);message('本次已停用标定参数，历史记录保留，键盘仍可使用。');});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible'){running=false;q0=null;message('你切换了页面，已停止手机朝向输入，键盘不受影响。回来后请拿稳手机，再点“开始手机控制”。');if(state)render(state);}});
+const motionPhases={idle:'等待录制',recording:'正在录制',recorded:'已保存',record_failed:'录制失败',record_cancelled:'已丢弃录制',acquiring:'获取控制权',planning:'规划到录制起点',validating:'检查碰撞',approach:'前往录制起点',playback:'正在回放',done:'回放完成',stopped:'已停止',failed:'任务未完成',locked_fault:'故障锁定，请检查停车'};
+function renderMotion(s){
+ motionState=s;
+ const online=s.online&&s.matching_arm,active=s.busy||s.exclusive_control,blocked=state?.keyboard_blocked;
+ $('recordStart').disabled=motionPending||!online||!s.feedback_ready||s.recording||active||blocked;
+ $('recordSave').disabled=motionPending||!online||!s.recording;
+ $('motionReplay').disabled=motionPending||!online||!s.feedback_ready||!s.ready||s.recording||active||blocked||!s.saved||!s.execute_enabled;
+ $('motionStatus').textContent=(online?(motionPhases[s.phase]||s.phase)+' · '+(s.arm==='arm1'?'右臂':'左臂')+'：':'')+(s.detail||'')+(s.recording?' · '+Number(s.duration).toFixed(1)+' 秒 / '+s.samples+' 帧':'');
+ $('motionSaved').textContent=s.saved?'已保存：'+Number(s.saved.duration).toFixed(1)+' 秒 / '+s.saved.samples+' 帧。'+(!s.feedback_ready?' 等待新鲜关节反馈。':!s.execute_enabled?' 回放未授权，启动录制程序时设置 execute_enabled:=true。':!s.ready?' MoveIt 服务尚未就绪。':''):'暂无可用动作。'+(s.saved_error||'');
+ if(active){running=false;q0=null;$('start').disabled=true;$('reset').disabled=true;message('动作回放占用控制权，手机朝向保持暂停。');}
+ else if(state){$('start').disabled=busy||running||state.keyboard_blocked;$('reset').disabled=!running;}
+}
+async function fetchTimed(url,options={},timeoutMs=2500){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+ try{return await fetch(url,{...options,signal:controller.signal});}finally{clearTimeout(timer);}
+}
+async function refreshMotion(){
+ try{const r=await fetchTimed('/motion',{cache:'no-store'});if(!r.ok)throw Error('状态读取失败');const s=await r.json(),wasActive=motionState?.busy||motionState?.exclusive_control;renderMotion(s);
+ if(wasActive&&!s.busy&&!s.exclusive_control){const ir=await fetchTimed('/imu_calibration');if(ir.ok){render(await ir.json());renderMotion(s);}}}
+ catch(e){renderMotion({...motionState,online:false,detail:'录制状态连接中断；若机械臂在运动，请点停止，必要时使用硬件急停。'});}
+}
+async function motionCommand(action){
+ const stopping=action==='stop';
+ if(motionPending&&!stopping)return;
+ if(action==='record_start'&&motionState?.saved&&!confirm('开始新录制？停止并保存成功后会替换旧动作；丢弃不会改动旧文件。'))return;
+ if(action==='replay'&&!confirm('机械臂将自动前往录制起点，再回放一次并停在终点。请确认周围安全，且底座、另一只手臂、夹爪未改变。现在执行？'))return;
+ if(!stopping)motionPending=true;
+ $('motionError').textContent='';
+ if(action==='replay'){running=false;q0=null;}
+ if(motionState)renderMotion(motionState);
+ try{
+  const r=await fetchTimed('/motion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})},7500);
+  const result=await r.json();if(!r.ok)throw Error(result.error||'操作失败');
+  $('motionError').style.color='var(--muted)';$('motionError').textContent=result.message;
+  await new Promise(resolve=>setTimeout(resolve,300));
+ }catch(e){$('motionError').style.color='#ffb1ab';$('motionError').textContent=(e.name==='TimeoutError'||e.name==='AbortError')?'应答超时，操作可能已生效；请看实时状态，勿重复点击，必要时点停止。':e.message;}
+ finally{if(!stopping)motionPending=false;await refreshMotion();}
+}
+$('recordStart').onclick=()=>motionCommand('record_start');
+$('recordSave').onclick=()=>motionCommand('record_stop');
+$('motionReplay').onclick=()=>motionCommand('replay');
+$('motionStop').onclick=()=>motionCommand('stop');
+async function pollMotion(){await refreshMotion();setTimeout(pollMotion,500);}
+pollMotion();
 fetch('/imu_calibration').then(r=>r.json()).then(render).catch(fail);
 </script></body></html>'''

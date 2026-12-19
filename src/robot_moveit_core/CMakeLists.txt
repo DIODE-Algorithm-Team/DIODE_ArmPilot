@@ -9,6 +9,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(moveit_ros_planning_interface REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(action_msgs REQUIRED)
 find_package(moveit_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -26,6 +27,7 @@ ament_target_dependencies(
   hello_moveit
   "moveit_ros_planning_interface"
   "rclcpp"
+  "action_msgs"
   "moveit_msgs"
   "trajectory_msgs"
   "std_msgs"

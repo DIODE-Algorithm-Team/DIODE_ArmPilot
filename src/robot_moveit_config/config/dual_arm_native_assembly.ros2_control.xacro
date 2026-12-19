@@ -1,115 +1,186 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-    <xacro:macro name="dual_arm_native_assembly_ros2_control" params="name initial_positions_file">
+    <xacro:macro name="dual_arm_native_assembly_ros2_control" params="name initial_positions_file hardware_plugin:=mock_components/GenericSystem serial_port:=/dev/ttyUSB0 serial_baud:=460800 enable_commands:=false">
         <xacro:property name="initial_positions" value="${xacro.load_yaml(initial_positions_file)['initial_positions']}"/>
 
         <ros2_control name="${name}" type="system">
             <hardware>
                 <!-- By default, set up controllers for simulation. This won't work on real hardware -->
-                <plugin>mock_components/GenericSystem</plugin>
+                <plugin>${hardware_plugin}</plugin>
+                <param name="port">${serial_port}</param>
+                <param name="baud">${serial_baud}</param>
+                <param name="enable_commands">${str(enable_commands).lower()}</param>
             </hardware>
             <!-- J0 使用独立规划组和控制器；状态同时用于连接双臂 TF 树 -->
             <joint name="J0">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['J0']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J1">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J1']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J2">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J2']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J3">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J3']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J4">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J4']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J5">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J5']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J6">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J6']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_J7">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_J7']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J1">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J1']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J2">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J2']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J3">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J3']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J4">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J4']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J5">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J5']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J6">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J6']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_J7">
+                <param name="min_position">-3.14159265358979</param>
+                <param name="max_position">3.14159265358979</param>
+                <param name="max_velocity">1.0</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_J7']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A1_gripper_joint">
+                <param name="min_position">0</param>
+                <param name="max_position">0.02</param>
+                <param name="max_velocity">0.02</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A1_gripper_joint']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
             <joint name="A2_gripper_joint">
+                <param name="min_position">0</param>
+                <param name="max_position">0.02</param>
+                <param name="max_velocity">0.02</param>
                 <command_interface name="position"/>
                 <state_interface name="position">
                   <param name="initial_value">${initial_positions['A2_gripper_joint']}</param>
                 </state_interface>
+                <state_interface name="velocity"/>
             </joint>
 
         </ros2_control>

@@ -51,6 +51,10 @@ def generate_launch_description():
     launch_package_path = moveit_config.package_path
 
     ld = LaunchDescription()
+    for name, default in (("hardware_plugin", "mock_components/GenericSystem"),
+                          ("serial_port", "/dev/ttyUSB0"), ("serial_baud", "460800"),
+                          ("enable_commands", "false")):
+        ld.add_action(DeclareLaunchArgument(name, default_value=default))
     ld.add_action(
         DeclareBooleanLaunchArg(
             "db", default_value=False, description="By default, we do not start a database (it can be large)"
@@ -59,6 +63,30 @@ def generate_launch_description():
     ld.add_action(
         DeclareBooleanLaunchArg("debug", default_value=False, description="By default, we are not in debug mode")
     )
+    ld.add_action(DeclareBooleanLaunchArg("use_recording", default_value=True))
+    ld.add_action(DeclareBooleanLaunchArg("recording_execute_enabled", default_value=False))
+    ld.add_action(DeclareLaunchArgument("recording_arm", default_value="arm1"))
+    ld.add_action(DeclareLaunchArgument("recording_file", default_value=""))
+    for name in ("recording_speed", "recording_acceleration"):
+        ld.add_action(DeclareLaunchArgument(
+            name, default_value="0.2",
+            description="Playback/approach speed and acceleration limits in (0, 0.5]"))
+    ld.add_action(Node(package="diode_arm_teleop_app", executable="semi_auto_node",
+        output="screen", condition=IfCondition(LaunchConfiguration("use_recording")), parameters=[{
+            "arm": LaunchConfiguration("recording_arm"),
+            "recording_file": LaunchConfiguration("recording_file"),
+            "record_source": ParameterValue(PythonExpression([
+                "'servo_command' if '", LaunchConfiguration("hardware_plugin"),
+                "' == 'mock_components/GenericSystem' else 'feedback'"
+            ]), value_type=str),
+            "allow_command_replay": ParameterValue(PythonExpression([
+                "'true' if '", LaunchConfiguration("hardware_plugin"),
+                "' == 'mock_components/GenericSystem' else 'false'"
+            ]), value_type=bool),
+            "execute_enabled": ParameterValue(LaunchConfiguration("recording_execute_enabled"), value_type=bool),
+            "speed": ParameterValue(LaunchConfiguration("recording_speed"), value_type=float),
+            "acceleration": ParameterValue(LaunchConfiguration("recording_acceleration"), value_type=float),
+        }]))
     ld.add_action(DeclareBooleanLaunchArg("use_rviz", default_value=True))
     for name in ("teleop_velocity_scaling", "teleop_acceleration_scaling"):
         ld.add_action(DeclareLaunchArgument(
@@ -77,7 +105,9 @@ def generate_launch_description():
         )
     )
     ld.add_action(
-        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(launch_package_path / "launch/rsp.launch.py")))
+        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(launch_package_path / "launch/rsp.launch.py")),
+            launch_arguments={name: LaunchConfiguration(name) for name in
+                ("hardware_plugin", "serial_port", "serial_baud", "enable_commands")}.items())
     )
     ld.add_action(
         IncludeLaunchDescription(PythonLaunchDescriptionSource(str(launch_package_path / "launch/move_group.launch.py")))
